@@ -148,12 +148,13 @@ public static class UsageAggregator
         _ => 6,
     };
 
-    /// <summary>一次真正的抄表：时刻取电表自己上传读数的那个时间。</summary>
-    private readonly record struct Sample(DateTime At, double Used, double Remaining);
+    /// <summary>一次真正的抄表：时刻取电表自己上传读数的那个时间，只用来摊用电量。</summary>
+    private readonly record struct Sample(DateTime At, double Used);
 
     /// <summary>
     /// 把整点读数收拢成"一次抄表一条"，时刻严格递增。抄表时间没往前走的都并到前一条上
     /// （值取后写的那条，可能被修正过），这样相邻两条之间必定是真的用掉了电。
+    /// 剩余电量不走这条路——它有自己的时间线，见 <see cref="RemainingSteps"/>。
     /// </summary>
     private static List<Sample> Samples(List<Reading> readings)
     {
@@ -163,12 +164,59 @@ public static class UsageAggregator
             DateTime at = AtOf(r);
             if (list.Count > 0 && at <= list[^1].At)
             {
-                list[^1] = new Sample(list[^1].At, r.Used, r.Remaining);
+                list[^1] = new Sample(list[^1].At, r.Used);
                 continue;
             }
-            list.Add(new Sample(at, r.Used, r.Remaining));
+            list.Add(new Sample(at, r.Used));
         }
         return list;
+    }
+
+    /// <summary>剩余电量的一个变化点：从这个时刻起，剩余是这个值。</summary>
+    private readonly record struct RemainingStep(DateTime At, double Remaining);
+
+    /// <summary>
+    /// 把"剩余电量"单独理成一条时间线，只在值真的变了的时候记一个点。
+    /// <para>
+    /// 剩余跟累计用电不是一回事：充电到账时服务器只把 resamp（剩余）加上去了，updatedt（抄表时刻）
+    /// 还停在上一次没往前走。要是照抄表时刻摆，这条"剩余已经涨上去"的读数会挂到上一个抄表时刻上，
+    /// 黄柱子就在真充值之前一两格先涨起来。所以这里分两种情况：抄表时间往前走了，就是这次抄表读到
+    /// 的，按抄表时刻算；抄表时间没动而剩余变了，那是充电到账，按<b>抓到它的那一刻</b>算——服务器
+    /// 把新剩余返回给我们之前，它还不存在。
+    /// </para>
+    /// </summary>
+    private static List<RemainingStep> RemainingSteps(List<Reading> readings)
+    {
+        var steps = new List<RemainingStep>(readings.Count);
+        double lastRem = double.NaN;
+        DateTime lastMeter = DateTime.MinValue, lastAt = DateTime.MinValue;
+        foreach (Reading r in readings)
+        {
+            DateTime meter = AtOf(r);
+            if (r.Remaining != lastRem)
+            {
+                DateTime at = meter > lastMeter ? meter : SeenAt(r, lastAt);
+                if (at < lastAt) at = lastAt;   // 兜底：时间线不许往回倒
+                steps.Add(new RemainingStep(at, r.Remaining));
+                lastRem = r.Remaining;
+                lastAt = at;
+            }
+            if (meter > lastMeter) lastMeter = meter;
+        }
+        return steps;
+    }
+
+    /// <summary>
+    /// 最早可能看到这个剩余值的时刻：本机抓到它的那一刻。轮询是踩着整点和半点发的，实际触发会晚
+    /// 几十毫秒到几秒，这点抖动会让"刚过整点抓到的"落到下一格去，所以抹到分钟——抹完正好是那次
+    /// 轮询本该发的时刻。抓取时间没记（老数据）时退回整点，再跟已生效的时刻取大的，保证不往回倒。
+    /// </summary>
+    private static DateTime SeenAt(Reading r, DateTime fallback)
+    {
+        DateTime seen = r.FetchedAt != default ? r.FetchedAt : r.SlotTime;
+        if (seen == default) return fallback;
+        seen = new DateTime(seen.Year, seen.Month, seen.Day, seen.Hour, seen.Minute, 0);
+        return seen > fallback ? seen : fallback;
     }
 
     /// <summary>
@@ -232,14 +280,15 @@ public static class UsageAggregator
             }
         }
 
-        // 每个区间末尾的剩余电量：取区间结束那一刻（含）之前最后一次抄表，向后顺延。
+        // 每个区间末尾的剩余电量：取生效时刻落在区间结束那一刻（含）之前的最后一个变化点，向后顺延。
         // 含边界是有意的——2:00 那一格的"期末剩余"就是 3:00 那次抄表读到的数。
+        List<RemainingStep> steps = RemainingSteps(readings);
         int p = 0;
         double? carry = null;
         foreach (var bk in buckets)
         {
-            while (p < samples.Count && samples[p].At <= bk.End)
-                carry = samples[p++].Remaining;
+            while (p < steps.Count && steps[p].At <= bk.End)
+                carry = steps[p++].Remaining;
             bk.Remaining = carry;
         }
 

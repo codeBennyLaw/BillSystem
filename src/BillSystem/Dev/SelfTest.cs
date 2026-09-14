@@ -252,6 +252,55 @@ internal static class SelfTest
         Check("隔很久才抄表也标在涨上去那一格", slow[7].Recharged && !slow[1].Recharged,
             string.Join(",", slow.Select(b => b.RechargeYuan.ToString("0.#"))));
 
+        // 真实场景（16-601）：充电到账时服务器只把剩余加上去了，抄表时刻还停在上一次没往前走。
+        // 这条"剩余已经涨上去、抄表时间没动"的读数不能按抄表时刻摆，否则黄柱子会在付款之前先涨起来。
+        var frozen = new List<Reading>
+        {
+            Rf(day.AddHours(15), day.AddHours(14).AddMinutes(30), day.AddHours(15), 100, 1.27),
+            Rf(day.AddHours(16), day.AddHours(14).AddMinutes(30), day.AddHours(16).AddMinutes(30), 100, 128.25), // 抄表时刻没动，剩余跳上去
+            Rf(day.AddHours(17), day.AddHours(16).AddMinutes(46), day.AddHours(17).AddMinutes(30), 101, 126.15),
+        };
+        var frozenPay = new List<RechargeRecord>
+        {
+            new() { OrderCode = "F1", PayTime = day.AddHours(16).AddMinutes(4), PayCent = 8000 }, // 80 元 → 120 度
+        };
+        List<Bucket> fz = UsageAggregator.Build(
+            frozen, Granularity.Hour, day.AddHours(14), day.AddHours(19), frozenPay);
+        Check("抄表时刻没动时剩余不提前涨（付款前还是低值）",
+            fz[0].Remaining is { } r0 && Math.Abs(r0 - 1.27) < 1e-6
+            && fz[1].Remaining is { } r1 && Math.Abs(r1 - 1.27) < 1e-6,
+            string.Join(",", fz.Select(b => b.Remaining?.ToString("0.##") ?? "-")));
+        Check("剩余在付款那一格才涨上去",
+            fz[2].Remaining is { } r2 && Math.Abs(r2 - 126.15) < 1e-6);
+        Check("充值三角标在付款那一格，不落在提前涨起来的格子",
+            fz[2].Recharged && !fz[0].Recharged && !fz[1].Recharged,
+            string.Join(",", fz.Select(b => b.RechargeYuan.ToString("0.#"))));
+
+        // 真实场景（43-422）：轮询踩着整点发，实际触发晚了 55 毫秒，抓到充值的那一刻是 01:00:00.055。
+        // 这点抖动不该把它推到下一格去——抹到分钟后正好是那次轮询本该发的时刻，落在付款那一格上。
+        var jitter = new List<Reading>
+        {
+            Rf(day.AddHours(23), day.AddHours(13).AddMinutes(53), day.AddHours(23), 3418.6, 10.15),
+            Rf(day.AddDays(1), day.AddHours(23).AddMinutes(45).AddSeconds(27),
+                day.AddDays(1).AddMinutes(30).AddMilliseconds(59), 3420.1, 8.65),
+            Rf(day.AddDays(1).AddHours(1), day.AddHours(23).AddMinutes(45).AddSeconds(27),
+                day.AddDays(1).AddHours(1).AddMilliseconds(55), 3420.1, 135.63), // 抄表时刻没动，剩余跳上去
+            Rf(day.AddDays(1).AddHours(2), day.AddDays(1).AddHours(2).AddMinutes(1).AddSeconds(28),
+                day.AddDays(1).AddHours(2).AddMinutes(30).AddMilliseconds(138), 3421.4, 134.33),
+        };
+        var jitterPay = new List<RechargeRecord>
+        {
+            new() { OrderCode = "J1", PayTime = day.AddDays(1).AddMinutes(39).AddSeconds(34), PayCent = 8000 },
+        };
+        List<Bucket> jt = UsageAggregator.Build(
+            jitter, Granularity.Hour, day.AddHours(22), day.AddDays(1).AddHours(4), jitterPay);
+        Check("轮询晚几十毫秒不把剩余推到下一格（付款前还是低值）",
+            jt[1].Remaining is { } j1 && Math.Abs(j1 - 8.65) < 1e-6,
+            string.Join(",", jt.Select(b => b.Remaining?.ToString("0.##") ?? "-")));
+        Check("剩余在付款那一格涨上去，跟三角同一格",
+            jt[2].Remaining is { } j2 && Math.Abs(j2 - 135.63) < 1e-6 && jt[2].Recharged,
+            string.Join(",", jt.Select(b => b.RechargeYuan.ToString("0.#"))));
+
         CheckStore(Check);
         CheckRechargeStore(Check);
         CheckConfig(Check);
@@ -706,6 +755,18 @@ internal static class SelfTest
         SlotTime = slot,
         MeterTime = meter,
         FetchedAt = slot,
+        Used = used,
+        Remaining = remain,
+        Building = 43,
+        Room = 422,
+    };
+
+    /// <summary>整点、抄表时间、抓取时间三者都分开给：充值到账时抄表时间不动、只有抓取时间往前走。</summary>
+    private static Reading Rf(DateTime slot, DateTime meter, DateTime fetched, double used, double remain) => new()
+    {
+        SlotTime = slot,
+        MeterTime = meter,
+        FetchedAt = fetched,
         Used = used,
         Remaining = remain,
         Building = 43,
