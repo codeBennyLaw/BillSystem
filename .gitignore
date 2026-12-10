@@ -39,3 +39,6 @@ publish/
 # --selftest / --screenshot 各自的沙盒数据目录（都是假数据，跟着 exe 旁边生成）
 dev-selftest/
 dev-devshot/
+
+# 安装程序临时内嵌包
+src/BillSystem.Installer/payload.zip

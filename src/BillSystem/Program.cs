@@ -30,6 +30,21 @@ internal static class Program
         }
 
 
+        if (args.Any(a => a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase)))
+        {
+            bool quiet = args.Any(a => a.Equals("--silent", StringComparison.OrdinalIgnoreCase));
+            if (quiet)
+            {
+                Environment.ExitCode = UninstallForm.RunSilent();
+                return;
+            }
+
+            ApplicationConfiguration.Initialize();
+            using var dlg = new UninstallForm();
+            Application.Run(dlg);
+            return;
+        }
+
         bool silent = args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
 
         using var mutex = new Mutex(true, InstanceBridge.SingleInstanceMutexName, out bool created);
