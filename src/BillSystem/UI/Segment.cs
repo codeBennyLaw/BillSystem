@@ -4,7 +4,7 @@ namespace BillSystem.UI;
 
 /// <summary>
 /// 分段选择器（小时 | 日 | 月 | 年 这种一整条的胶囊按钮）。
-/// 点一下切过去，也可以按住那颗选中的胶囊左右拖——拖到哪一格就切到哪一格，松手吸附回格子。
+/// 点击或拖动胶囊选择一格，松手时应用选择。
 /// Tab 走过来之后左右方向键也能切，Home / End 直接跳两头。
 /// </summary>
 internal sealed class Segment : Control
@@ -13,7 +13,8 @@ internal sealed class Segment : Control
     private int _index;
     private int _hover = -1;
 
-    private bool _pressing, _dragging;
+    private int _pressedCell = -1;
+    private bool _dragging;
     private int _pressX;
     private float _grabDx;   // 按下时光标离滑块左边缘多远，拖动时保持这个距离
 
@@ -30,7 +31,6 @@ internal sealed class Segment : Control
         _focusA = new Anim(this, 0, 120);
         Font = Theme.FontBase;
         BackColor = Theme.Bg;
-        Cursor = Cursors.Hand;
         Height = 34;
         TabStop = true;
     }
@@ -68,20 +68,19 @@ internal sealed class Segment : Control
 
         if (!same)
         {
+            EndPress();
             _items.Clear();
             _items.AddRange(list);
-            // 悬停底色和焦点环也一起归零：内容整条换了，还留着上一条的高亮就是一块对不上的亮斑
             _hover = -1;
             _hoverA.Set(0);
-            _pressing = _dragging = false;
-            _pressA.Set(0);
             _index = Math.Clamp(_index, 0, Math.Max(0, _items.Count - 1));
             _posA.Set(_index);
         }
 
         int want = select is null ? -1 : _items.FindIndex(x => Equals(x.Tag, select));
-        if (want >= 0)
+        if (want >= 0 && (!same || want != _index))
         {
+            EndPress();
             _index = want;
             if (same) _posA.To(want); else _posA.Set(want);
         }
@@ -96,8 +95,8 @@ internal sealed class Segment : Control
     {
         int i = _items.FindIndex(x => Equals(x.Tag, tag));
         if (i < 0) return;
-        _index = i;
-        _posA.To(i);   // 已经在滑过去了就不会重来一遍，拖歪了也会自己吸附回去
+        if (i != _index) EndPress();
+        SelectIndex(i, false);
     }
 
     /// <summary>按每格宽度自动定宽（两头还要留出玻璃外的投影和内圈的空隙）。</summary>
@@ -128,76 +127,86 @@ internal sealed class Segment : Control
 
     private int HitTest(Point p)
     {
-        for (int i = 0; i < _items.Count; i++)
-            if (CellRect(i).Contains(p)) return i;
-        return -1;
+        if (_items.Count == 0 || !ClientRectangle.Contains(p)) return -1;
+        return Math.Clamp((int)((p.X - CellRect(0).Left) / CellWidth), 0, _items.Count - 1);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-
-        // 按住滑块横着拖：经过哪一格就切到哪一格，松手再吸附回格子中间
-        if (_pressing)
+        if (_pressedCell >= 0)
         {
-            if (!_dragging && Math.Abs(e.X - _pressX) < 3) return;
-            _dragging = true;
-            Cursor = Cursors.SizeWE;
-            if (_hover != -1) { _hover = -1; _hoverA.Set(0); }
-
-            float pos = Math.Clamp((e.X - _grabDx - CellRect(0).Left) / CellWidth, 0, _items.Count - 1);
-            _posA.Set(pos);
-
-            int near = (int)Math.Round(pos);
-            if (near != _index)
+            if (HasDragDistance(e.X))
             {
-                _index = near;
-                SelectionChanged?.Invoke(_items[near].Tag);
+                _dragging = true;
+                Cursor = Cursors.SizeWE;
+                SetHover(-1);
+                _posA.Set(DragPosition(e.X));
+                Invalidate();
             }
-            Invalidate();
             return;
         }
 
-        int h = HitTest(e.Location);
+        UpdatePointer(e.Location);
+    }
+
+    private bool HasDragDistance(int x) => _items.Count > 1 && (_dragging || Math.Abs(x - _pressX) >= 4);
+
+    private float DragPosition(int x)
+        => Math.Clamp((x - _grabDx - CellRect(0).Left) / CellWidth, 0, _items.Count - 1);
+
+    private void UpdatePointer(Point p)
+    {
+        int h = Enabled ? HitTest(p) : -1;
+        Cursor = h < 0 ? Cursors.Default
+            : _items.Count > 1 && CellRect((float)_posA.Value).Contains(p) ? Cursors.SizeWE
+            : Cursors.Hand;
+        SetHover(h);
+    }
+
+    private void SetHover(int h)
+    {
         if (h == _hover) return;
         _hover = h;
-        // 换了一格就从头淡入，免得底色跟着鼠标整条跑
         _hoverA.Set(0);
-        if (h >= 0) _hoverA.To(1); else Invalidate();
+        if (h >= 0) _hoverA.To(1);
+        Invalidate();
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_pressing || _hover == -1) return;
-        _hover = -1;
-        _hoverA.To(0);
-        Invalidate();
+        if (_pressedCell >= 0) return;
+        SetHover(-1);
+        Cursor = Cursors.Default;
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        if (e.Button != MouseButtons.Left) return;
+        if (e.Button != MouseButtons.Left || !Enabled) return;
 
         int i = HitTest(e.Location);
         if (i < 0) return;
 
         Focus();
-
-        // 点在别的格子上：先当一次点击切过去，滑块也就到了手底下，接着可以直接拖
-        if (i != _index)
-        {
-            _index = i;
-            _posA.To(i);
-            SelectionChanged?.Invoke(_items[i].Tag);
-        }
-
-        _pressing = true;
-        _dragging = false;
+        float shown = (float)_posA.Value;
+        RectangleF thumb = CellRect(shown);
+        _pressedCell = i;
         _pressX = e.X;
-        _grabDx = e.X - CellRect(i).Left;
+        // 过渡动画还在跑时，从屏幕上实际摸到的滑块位置开始。
+        _grabDx = e.X - (thumb.Contains(e.Location) ? thumb.Left : CellRect(i).Left);
+        _posA.Set(shown);
         _pressA.To(1);
+        Capture = true;
+    }
+
+    private void SelectIndex(int index, bool notify)
+    {
+        bool changed = index != _index;
+        _index = index;
+        if (_pressedCell < 0) _posA.To(index);
+        if (changed && notify) SelectionChanged?.Invoke(_items[index].Tag);
     }
 
     /// <summary>点出来的焦点不画环，只有 Tab 走过来才画。</summary>
@@ -217,23 +226,19 @@ internal sealed class Segment : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (_items.Count == 0) return;
+        if (_items.Count == 0 || _pressedCell >= 0) return;
 
-        int want = e.KeyCode switch
+        int? want = e.KeyCode switch
         {
             Keys.Left or Keys.Up => _index - 1,
             Keys.Right or Keys.Down => _index + 1,
             Keys.Home => 0,
             Keys.End => _items.Count - 1,
-            _ => _index,
+            _ => null,
         };
-        want = Math.Clamp(want, 0, _items.Count - 1);
-        if (want == _index) return;
-
-        _index = want;
-        _posA.To(want);
-        SelectionChanged?.Invoke(_items[want].Tag);
-        e.Handled = true;
+        if (want is not { } index) return;
+        e.SuppressKeyPress = true;
+        SelectIndex(Math.Clamp(index, 0, _items.Count - 1), true);
     }
 
     protected override bool IsInputKey(Keys keyData)
@@ -243,14 +248,40 @@ internal sealed class Segment : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        _pressA.To(0);
-        if (!_pressing) return;
-        _pressing = false;
-        Cursor = Cursors.Hand;
-        if (_dragging) _posA.To(_index);   // 松手吸附到格子上
+        if (e.Button != MouseButtons.Left || _pressedCell < 0) return;
+
+        int hit = HitTest(e.Location);
+        int want = HasDragDistance(e.X) ? (int)Math.Floor(DragPosition(e.X) + 0.5f)
+            : hit == _pressedCell ? hit : _index;
+        EndPress();
+        UpdatePointer(e.Location);
+        SelectIndex(want, true);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture) EndPress();
+    }
+
+    protected override void OnEnabledChanged(EventArgs e)
+    {
+        base.OnEnabledChanged(e);
+        if (Enabled) return;
+        EndPress();
+        SetHover(-1);
+        Cursor = Cursors.Default;
+    }
+
+    private void EndPress()
+    {
+        if (_pressedCell < 0) return;
+        _pressedCell = -1;
         _dragging = false;
-        _hover = HitTest(e.Location);
-        if (_hover >= 0) _hoverA.To(1);
+        _pressA.To(0);
+        _posA.To(_index);
+        Cursor = Cursors.Default;
+        Capture = false;
         Invalidate();
     }
 
@@ -300,7 +331,8 @@ internal sealed class Segment : Control
             Color baseColor = i == _hover ? Theme.Mix(Theme.TextSub, Theme.Text, (float)_hoverA.Value) : Theme.TextSub;
             TextRenderer.DrawText(g, _items[i].Text, Font, Rectangle.Round(CellRect(i)),
                 Theme.Mix(baseColor, Color.White, cover),
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
     }
 }

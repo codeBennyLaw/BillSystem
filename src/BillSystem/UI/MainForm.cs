@@ -99,7 +99,7 @@ internal sealed class MainForm : Form
     }
 
     /// <summary>
-    /// 卡片和图表不进 Tab 环——它们没有可操作的东西，Tab 停在上面只是让人多按两下。
+    /// 卡片不进 Tab 环。图表只有能滚动时才接 Tab。
     /// </summary>
     private void TabOrder()
     {
@@ -109,6 +109,7 @@ internal sealed class MainForm : Form
             order[i].TabStop = true;
             order[i].TabIndex = i;
         }
+        _chart.TabIndex = order.Length;
     }
 
     private void Build()

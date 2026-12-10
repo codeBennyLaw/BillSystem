@@ -19,6 +19,9 @@ internal sealed class ChartControl : Control, IWheelScroll
     private double _scroll;      // 最左边露出来的是第几个桶，可以是小数
     private int _span = 30;      // 一屏放多少个桶
     private bool _pinned = true; // 贴着最右边：有新数据就跟着走
+    private bool _hasUsage;
+    private int _remainCount, _partial = -1;
+    private double _yMax = 1, _rMax = 1;
 
     /// <summary>是否正停在最新时段；拖回历史时会变为 false。</summary>
     public bool IsPinned => _pinned;
@@ -33,19 +36,24 @@ internal sealed class ChartControl : Control, IWheelScroll
         PinnedChanged?.Invoke(value);
     }
 
-    private bool _pressing, _dragging;
+    private enum DragMode { None, Plot, Scrollbar }
+
+    private DragMode _dragMode;
+    private bool _dragging, _trackHot;
     private int _dragX;
     private double _dragFrom;
+    private float _thumbOffset;
 
     public ChartControl()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
-                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         // 滑动过程中十字线要跟着落到新的一格上，所以每一帧都对一次鼠标底下是哪个桶
         _scrollA = new Anim(this, 0, 180, _ => SyncHover());
         _growA = new Anim(this, 1, 520);
         BackColor = Theme.Bg;
         Font = Theme.FontSmall;
+        TabStop = false;
     }
 
     protected override void OnCreateControl()
@@ -53,7 +61,7 @@ internal sealed class ChartControl : Control, IWheelScroll
         base.OnCreateControl();
         AccessibleRole = AccessibleRole.Chart;
         AccessibleName = "用电量曲线";
-        AccessibleDescription = "滚轮或拖动看历史，双击回到最新";
+        AccessibleDescription = "滚轮、拖动或方向键查看历史，End 键回到最新";
     }
 
     public Granularity Granularity { get; set; } = Granularity.Day;
@@ -87,9 +95,11 @@ internal sealed class ChartControl : Control, IWheelScroll
             List<Bucket> old = _data;
             _data = value ?? new List<Bucket>();
             _hover = -1;
+            MeasureData();
 
             bool switched = SeriesKey != _shownKey;   // 换了宿舍或粒度
             _shownKey = SeriesKey;
+            if (switched) EndDrag();
 
             // 同一段历史只是末尾多了几格（每个整点来一条新读数就是这样）：贴着最右边看的时候
             // 让它滑过去，不要"跳"一下。换粒度、重开窗口那种整段换掉的还是直接就位。
@@ -115,113 +125,227 @@ internal sealed class ChartControl : Control, IWheelScroll
         }
     }
 
-    private double MaxScroll => Math.Max(0, _data.Count - _span);
+    // 缓存整段历史的定标和末尾的半格，滚动重绘时只处理可见数据。
+    private void MeasureData()
+    {
+        _hasUsage = false;
+        _remainCount = 0;
+        _partial = -1;
+        double peak = 0, remain = 0;
+        for (int i = 0; i < _data.Count; i++)
+        {
+            Bucket b = _data[i];
+            peak = Math.Max(peak, b.Usage);
+            if (b.Covered)
+            {
+                _hasUsage = true;
+                _partial = b.Partial ? i : -1;
+            }
+            if (b.Remaining is { } r)
+            {
+                _remainCount++;
+                remain = Math.Max(remain, r);
+            }
+        }
+        _yMax = NiceCeil(peak > 0 ? peak : 1);
+        _rMax = NiceCeil(remain > 0 ? remain : 1);
+    }
+
+    private bool HasContent => _hasUsage || _remainCount > 0;
+    private int MaxScroll => HasContent ? Math.Max(0, _data.Count - _span) : 0;
+
+    private ScrollTrack Track => new(new Rectangle(Plot.Left, Height - 28, Plot.Width, 22), true,
+        (double)_span / Math.Max(_span, _data.Count), _scrollA.Value / Math.Max(1, MaxScroll));
 
     /// <param name="instant">true = 不做动画（换粒度、换数据时内容整体变了，滑一下反而怪）。</param>
     private void ClampScroll(bool instant)
     {
-        if (_pinned) _scroll = MaxScroll;
-        _scroll = Math.Clamp(_scroll, 0, MaxScroll);
+        TabStop = MaxScroll > 0;
+        if (!TabStop) EndDrag();
+        SetScroll(_pinned ? MaxScroll : _scroll, instant);
+    }
+
+    private void SetScroll(double value, bool instant)
+    {
+        _scroll = Math.Clamp(value, 0, MaxScroll);
         SetPinned(_scroll >= MaxScroll - 1e-6);
-        if (instant) _scrollA.Set(_scroll); else _scrollA.To(_scroll);
+        if (instant)
+        {
+            _scrollA.Set(_scroll);
+            Invalidate();
+        }
+        else _scrollA.To(_scroll);
     }
 
     /// <summary>滚轮左右滑：往上滚是往过去看，一格走六分之一屏。焦点不在自己身上，靠 <see cref="Wheel"/> 派过来。</summary>
     public void ScrollByWheel(int delta)
     {
-        if (MaxScroll <= 0) return;
+        if (MaxScroll <= 0 || _dragMode != DragMode.None) return;
         double step = Math.Max(1, _span / 6.0);
-        _scroll = Math.Clamp(_scroll - delta / 120.0 * step, 0, MaxScroll);
-        SetPinned(_scroll >= MaxScroll - 1e-6);
-        _scrollA.To(_scroll);
+        SetScroll(_scroll - delta / 120.0 * step, false);
     }
 
     public void ScrollToEnd()
     {
-        SetPinned(true);
-        ClampScroll(false);
+        EndDrag();
+        SetScroll(MaxScroll, false);
     }
 
     /// <summary>双击回到最新，省得从头滑回来。</summary>
     protected override void OnMouseDoubleClick(MouseEventArgs e)
     {
         base.OnMouseDoubleClick(e);
-        _pressing = _dragging = false;
-        ScrollToEnd();
+        if (e.Button == MouseButtons.Left && Plot.Contains(e.Location)) ScrollToEnd();
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        if (e.Button != MouseButtons.Left) return;
-        _pressing = true;
-        _dragging = false;
+        if (e.Button != MouseButtons.Left || MaxScroll <= 0) return;
+        ScrollTrack track = Track;
+        bool onTrack = track.Contains(e.Location);
+        if (!onTrack && !Plot.Contains(e.Location)) return;
+
+        Focus();
+        _dragMode = onTrack ? DragMode.Scrollbar : DragMode.Plot;
         _dragX = e.X;
-        _dragFrom = _scroll;
+        _dragFrom = _scrollA.Value;
+        SetScroll(_dragFrom, true);
+        Capture = true;
+        if (onTrack)
+        {
+            _thumbOffset = track.GrabOffset(e.Location, out bool onThumb);
+            _dragging = true;
+            _hover = -1;
+            if (!onThumb) DragTo(e.Location);
+        }
+        Cursor = Cursors.SizeWE;
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        _pressing = _dragging = false;
-        // 松手了还停在表上：光标留着左右箭头，还能接着拖
-        Cursor = MaxScroll > 0 && Plot.Contains(e.Location) ? Cursors.SizeWE : Cursors.Default;
+        if (e.Button != MouseButtons.Left || _dragMode == DragMode.None) return;
+        DragTo(e.Location);
+        EndDrag();
+        UpdatePointer(e.Location);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
 
-        // 按住拖着走：直接跟手，不要缓动
-        if (_pressing && MaxScroll > 0)
+        if (_dragMode != DragMode.None) DragTo(e.Location);
+        else UpdatePointer(e.Location);
+    }
+
+    private void DragTo(Point p)
+    {
+        double target;
+        if (_dragMode == DragMode.Scrollbar)
+            target = Track.PositionAt(p, _thumbOffset) * MaxScroll;
+        else
         {
-            if (!_dragging && Math.Abs(e.X - _dragX) < 3) return;
-            _dragging = true;
-            Cursor = Cursors.SizeWE;
-            double slot = Math.Max(1.0, (double)Plot.Width / _span);
-            _scroll = Math.Clamp(_dragFrom - (e.X - _dragX) / slot, 0, MaxScroll);
-            SetPinned(_scroll >= MaxScroll - 1e-6);
-            _scrollA.Set(_scroll);
-            if (_hover != -1) _hover = -1;
-            Invalidate();
-            return;
+            if (!_dragging && Math.Abs(p.X - _dragX) < 4) return;
+            target = _dragFrom - (p.X - _dragX) / (double)SlotW(Plot);
         }
 
-        int idx = HitTest(e.X);
-        if (idx != _hover) { _hover = idx; Invalidate(); }
-
-        // 表比一屏长才拖得动。光标在这儿改成左右箭头，不用另写一句"可以拖"
-        Cursor = MaxScroll > 0 && Plot.Contains(e.Location) ? Cursors.SizeWE : Cursors.Default;
+        _dragging = true;
+        _hover = -1;
+        SetScroll(target, true);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        _pressing = _dragging = false;
+        if (_dragMode == DragMode.None) UpdatePointer(new Point(-1, -1));
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture && _dragMode != DragMode.None)
+        {
+            EndDrag();
+            UpdatePointer(PointToClient(MousePosition));
+        }
+    }
+
+    private void EndDrag()
+    {
+        if (_dragMode == DragMode.None) return;
+        _dragMode = DragMode.None;
+        _dragging = false;
         Cursor = Cursors.Default;
-        if (_hover != -1) { _hover = -1; Invalidate(); }
+        Capture = false;
+        Invalidate();
+    }
+
+    private void UpdatePointer(Point p)
+    {
+        bool insidePlot = Plot.Contains(p);
+        bool hot = MaxScroll > 0 && Track.Contains(p);
+        Cursor = MaxScroll > 0 && (hot || insidePlot) ? Cursors.SizeWE : Cursors.Default;
+        if (hot != _trackHot)
+        {
+            _trackHot = hot;
+            Invalidate();
+        }
+        UpdateHover(p);
+    }
+
+    protected override bool IsInputKey(Keys keyData)
+        => keyData is Keys.Left or Keys.Right or Keys.PageUp or Keys.PageDown or Keys.Home or Keys.End
+           || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (MaxScroll <= 0 || _dragMode != DragMode.None) return;
+        double? target = e.KeyCode switch
+        {
+            Keys.Left => _scroll - 1,
+            Keys.Right => _scroll + 1,
+            Keys.PageUp => _scroll - _span,
+            Keys.PageDown => _scroll + _span,
+            Keys.Home => 0,
+            Keys.End => MaxScroll,
+            _ => null,
+        };
+        if (target is not { } value) return;
+        e.SuppressKeyPress = true;
+        SetScroll(value, false);
     }
 
     /// <summary>图表滑走了、鼠标还停在原地：十字线和气泡得跟着落到新的桶上。</summary>
     private void SyncHover()
     {
-        if (_dragging || !IsHandleCreated || !Visible) return;
-        Point p = PointToClient(Cursor.Position);
-        int idx = ClientRectangle.Contains(p) ? HitTest(p.X) : -1;
+        if (_dragMode == DragMode.None && IsHandleCreated && Visible)
+            UpdateHover(PointToClient(MousePosition));
+    }
+
+    private void UpdateHover(Point p)
+    {
+        int idx = HasContent && Plot.Contains(p) ? HitTest(p.X) : -1;
         if (idx != _hover) { _hover = idx; Invalidate(); }
     }
+
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
     /// <summary>窗口收进托盘时不会有 WM_MOUSELEAVE，得自己把悬停状态清掉。</summary>
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
         if (Visible) return;
-        _pressing = _dragging = false;
+        EndDrag();
+        _trackHot = false;
         _hover = -1;
     }
 
     private const int PadTop = 34;
-    private const int PadBottom = 44;
+    private const int PadBottom = 52;
     private const int PadLeftBase = 58;
 
     /// <summary>右边这一列留给剩余电量的刻度，两条线一直都画。</summary>
@@ -262,12 +386,12 @@ internal sealed class ChartControl : Control, IWheelScroll
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
         // 跟上面几张卡片一样的一块玻璃，图表就不像是直接飘在背景上
-        Theme.Glass(g, Theme.Inner(this), 18f, 0.08f);
+        RectangleF surface = Theme.Inner(this);
+        Theme.Glass(g, surface, 18f, 0.08f);
+        if (Focused && ShowFocusCues) Theme.FocusRing(g, surface, 18f, 0.75f);
 
         // 只有一条抄表记录时用电量算不出来（要两条才能相减），但剩余电量是实打实的，照样画
-        bool anyUsage = _data.Any(b => b.Covered);
-        bool anyRemain = _data.Any(b => b.Remaining is not null);
-        if (_data.Count == 0 || (!anyUsage && !anyRemain))
+        if (!HasContent)
         {
             using var dim = new SolidBrush(Theme.TextDim);
             using var sf = new StringFormat
@@ -281,46 +405,23 @@ internal sealed class ChartControl : Control, IWheelScroll
 
         Rectangle plot = Plot;
 
-        // 纵轴按"整段历史"定标，不是按当前这一屏：滑动时比例不变，才看得出哪天高哪天低
-        double peak = _data.Max(b => b.Usage);
-        double yMax = NiceCeil(peak > 0 ? peak : 1);
-
-        double maxRemain = 0;
-        int remainCount = 0;
-        foreach (var b in _data)
-            if (b.Remaining is { } r) { remainCount++; maxRemain = Math.Max(maxRemain, r); }
-        bool drawRemain = remainCount > 0;
-        double rMax = NiceCeil(maxRemain <= 0 ? 1 : maxRemain);
-
-        DrawGrid(g, plot, yMax, rMax, drawRemain);
-
-        int partial = PartialIndex();
+        bool drawRemain = _remainCount > 0;
+        DrawGrid(g, plot, _yMax, _rMax, drawRemain);
 
         // 半个身子在外面的柱子/线段裁掉，别画到坐标轴外面去
         g.SetClip(new Rectangle(plot.Left, plot.Top - 8, plot.Width + 1, plot.Height + 9));
-        if (drawRemain) DrawRemainBars(g, plot, rMax, remainCount == 1);
-        DrawUsageCurve(g, plot, yMax, !drawRemain, partial);
+        if (drawRemain) DrawRemainBars(g, plot, _rMax, _remainCount == 1);
+        DrawUsageCurve(g, plot, _yMax, !drawRemain, _partial);
         g.ResetClip();
 
         DrawXAxis(g, plot);
         DrawLegend(g, plot, drawRemain);
-        DrawScrollBar(g, plot);
+        if (MaxScroll > 0) Track.Draw(g, _trackHot, _dragging);
         if (_hover >= 0 && _hover < _data.Count)
-            DrawHover(g, plot, yMax, rMax, drawRemain);
+            DrawHover(g, plot, _yMax, _rMax, drawRemain);
     }
 
     private const int Ticks = 4;
-
-    /// <summary>
-    /// 最后有数据的那一格常常只走了一半，用电量天然比前面矮一截。找出来单独画成虚线 + 空心点，
-    /// 不然曲线右端看着像"用电突然掉下去了"。
-    /// </summary>
-    private int PartialIndex()
-    {
-        for (int i = _data.Count - 1; i >= 0; i--)
-            if (_data[i].Covered) return _data[i].Partial ? i : -1;
-        return -1;
-    }
 
     private void DrawGrid(Graphics g, Rectangle p, double yMax, double rMax, bool drawRemain)
     {
@@ -706,25 +807,6 @@ internal sealed class ChartControl : Control, IWheelScroll
             DrawRechargeMark(g, x + 5.5f, y + 9f, false);
             Label("充值");
         }
-    }
-
-    /// <summary>底下那条细滚动条：看得出现在停在整段历史的哪儿。</summary>
-    private void DrawScrollBar(Graphics g, Rectangle p)
-    {
-        if (MaxScroll <= 0 || _data.Count == 0) return;
-
-        const float th = 3.5f;
-        float y = Height - 10f;
-        var track = new RectangleF(p.Left, y, p.Width, th);
-        using (GraphicsPath tp = Theme.RoundedRect(track, th / 2f))
-        using (var tb = new SolidBrush(Color.FromArgb(26, 255, 255, 255)))
-            g.FillPath(tb, tp);
-
-        float w = Math.Max(28f, track.Width * (float)(_span / (double)_data.Count));
-        float x = track.Left + (track.Width - w) * (float)(_scrollA.Value / MaxScroll);
-        using (GraphicsPath kp = Theme.RoundedRect(new RectangleF(x, y, w, th), th / 2f))
-        using (var kb = new SolidBrush(Color.FromArgb(_dragging ? 220 : 150, Theme.Accent)))
-            g.FillPath(kb, kp);
     }
 
     private void DrawHover(Graphics g, Rectangle p, double yMax, double rMax, bool drawRemain)

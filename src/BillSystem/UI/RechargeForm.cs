@@ -117,7 +117,8 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
         int i = 0;
         foreach (UiButton b in _presetBtns) b.TabIndex = i++;
         _custom.TabIndex = i++;
-        _btnPay.TabIndex = i;
+        _btnPay.TabIndex = i++;
+        _list.TabIndex = i;
     }
 
     /// <summary>
@@ -175,7 +176,7 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
         _who.Text = session.Dorm.Label;
         SetStateText("", Theme.TextSub);
         UpdatePayButton();
-        ShowLocal();
+        ShowLocal(resetScroll: true);
         _ = ReloadHistoryAsync();
         Invalidate(true);
     }
@@ -490,9 +491,9 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
 
     // ---------- 历史 ----------
 
-    private void ShowLocal()
+    private void ShowLocal(bool resetScroll = false)
     {
-        _list.SetItems(Store.Snapshot());
+        _list.SetItems(Store.Snapshot(), resetScroll);
         _histSum.Say(Store.Count == 0
             ? "还没有充值记录"
             : $"共 {Store.Count} 笔 · 累计 {Store.TotalYuan():0.##} 元 · 本月 {Store.MonthTotalYuan():0.##} 元",
@@ -502,15 +503,16 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
     private async Task ReloadHistoryAsync()
     {
         if (_offline) return;
+        RechargeStore store = Store;
         _lastHist = DateTime.Now;
         try
         {
             List<RechargeRecord> fromServer =
-                await _api.QueryHistoryAsync(Store.Building, Store.Room, ct: _life.Token);
+                await _api.QueryHistoryAsync(store.Building, store.Room, ct: _life.Token);
             if (IsDisposed) return;
 
-            Store.Merge(fromServer);
-            ShowLocal();      // 新增了几笔不用另说一句，列表和"共 N 笔"自己就变了
+            store.Merge(fromServer);
+            if (ReferenceEquals(store, Store)) ShowLocal();
         }
         catch (OperationCanceledException)
         {
@@ -518,7 +520,7 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
         }
         catch (Exception ex)
         {
-            if (IsDisposed) return;
+            if (IsDisposed || !ReferenceEquals(store, Store)) return;
             ShowLocal();
             // 说一声就好，几秒后自己让回"共 N 笔 · 累计…"，本地那份记录照样能翻
             _histSum.Flash($"记录没拉到：{ex.Message}", Theme.Bad, 5000, _histSum.Text, Theme.TextDim);

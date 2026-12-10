@@ -11,9 +11,10 @@ internal sealed class UiToggle : Control
 {
     private bool _checked;
 
-    private bool _pressing, _dragging, _eatClick;
+    private bool _pressing, _dragging, _canDrag;
+    private bool _keyPressed;
     private int _pressX;
-    private float _grabDx;   // 按下时光标离滑块左边缘多远，拖动时保持这个距离
+    private double _pressValue;
 
     // 滑块滑过去、底色淡入、按下时的手感、焦点环淡入，都不是瞬间切换
     private readonly Anim _onA, _hoverA, _pressA, _focusA;
@@ -22,6 +23,8 @@ internal sealed class UiToggle : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                  | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        // WinForms 的默认 Click 先于 MouseUp，滑动与点击都在松手时自行处理。
+        SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, false);
         _onA = new Anim(this, on ? 1 : 0, 170);
         _hoverA = new Anim(this, 0, 130);
         _pressA = new Anim(this, 0, 90);
@@ -60,6 +63,7 @@ internal sealed class UiToggle : Control
     /// <summary>只改外观，不触发事件（同步配置用）。</summary>
     public void SetSilently(bool on)
     {
+        EndPress();
         _checked = on;
         _onA.Set(on ? 1 : 0);
         Invalidate();
@@ -73,47 +77,66 @@ internal sealed class UiToggle : Control
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left || !Enabled) return;
         Focus();
+        _canDrag = e.X < TrackW + 6;
         _pressing = true;
-        _dragging = false;
         _pressX = e.X;
-        _grabDx = e.X - KnobX((float)_onA.Value);
+        _pressValue = _onA.Value;
+        if (_canDrag) _onA.Set(_pressValue);
         _pressA.To(1);
+        Capture = true;
     }
 
     /// <summary>按住滑块横着拖，松手前只是在动滑块，不算改。</summary>
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (!_pressing) return;
-        if (!_dragging && Math.Abs(e.X - _pressX) < 3) return;
+        if (!_pressing || !_canDrag || !HasDragDistance(e.X)) return;
         _dragging = true;
         Cursor = Cursors.SizeWE;
-        _onA.Set(Math.Clamp((e.X - _grabDx - KnobHome) / Travel, 0f, 1f));   // 跟手，不缓动
+        _onA.Set(DragValue(e.X));
         Invalidate();
     }
+
+    private bool HasDragDistance(int x) => _dragging || Math.Abs(x - _pressX) >= 4;
+
+    private double DragValue(int x) => Math.Clamp(_pressValue + (x - _pressX) / Travel, 0, 1);
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        _pressA.To(0);
+        if (e.Button != MouseButtons.Left || !_pressing) return;
+        bool dragged = HasDragDistance(e.X);
+        bool inside = ClientRectangle.Contains(e.Location);
+        bool? want = dragged && _canDrag ? DragValue(e.X) >= 0.5 : null;
+        EndPress();
+        _hoverA.To(inside ? 1 : 0);
+
+        if (want is { } value) Checked = value;
+        else if (!dragged && inside) OnClick(EventArgs.Empty);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (Capture || !_pressing) return;
+        EndPress();
+        _hoverA.To(0);
+    }
+
+    private void EndPress()
+    {
         if (!_pressing) return;
-        _pressing = false;
-        if (!_dragging) return;   // 只是点了一下，交给 OnClick 翻面
-
-        _dragging = false;
+        _pressing = _dragging = false;
+        _pressA.To(0);
+        _onA.To(_checked ? 1 : 0);
         Cursor = Cursors.Hand;
-        // 拖完松手系统还会补一次 Click，别让它又翻回去
-        _eatClick = ClientRectangle.Contains(e.Location);
-
-        bool want = _onA.Value >= 0.5;
-        if (want == _checked) _onA.To(want ? 1 : 0);   // 拖了一半又拖回来：滑块自己吸附回去
-        else Checked = want;
+        Capture = false;
+        Invalidate();
     }
 
     protected override void OnClick(EventArgs e)
     {
         base.OnClick(e);
-        if (_eatClick) { _eatClick = false; return; }
         if (Enabled) Checked = !_checked;
     }
 
@@ -127,17 +150,32 @@ internal sealed class UiToggle : Control
     protected override void OnLostFocus(EventArgs e)
     {
         base.OnLostFocus(e);
+        _keyPressed = false;
+        if (!_pressing) _pressA.To(0);
         _focusA.To(0);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (!Enabled || _pressing || e.KeyCode is not (Keys.Space or Keys.Enter)) return;
+        _keyPressed = true;
+        _pressA.To(1);
+        e.Handled = true;
     }
 
     protected override void OnKeyUp(KeyEventArgs e)
     {
         base.OnKeyUp(e);
-        if (e.KeyCode is Keys.Space or Keys.Enter && Enabled) Checked = !_checked;
+        if (!_keyPressed || e.KeyCode is not (Keys.Space or Keys.Enter)) return;
+        _keyPressed = false;
+        _pressA.To(0);
+        if (Enabled && !_pressing) OnClick(EventArgs.Empty);
+        e.Handled = true;
     }
 
     protected override bool IsInputKey(Keys keyData)
-        => keyData is Keys.Space || base.IsInputKey(keyData);
+        => keyData is Keys.Space or Keys.Enter || base.IsInputKey(keyData);
 
     protected override void OnTextChanged(EventArgs e)
     {
@@ -151,10 +189,11 @@ internal sealed class UiToggle : Control
         base.OnEnabledChanged(e);
         if (!Enabled)
         {
+            EndPress();
+            _keyPressed = false;
             _hoverA.Set(0);
             _focusA.Set(0);
             _pressA.Set(0);
-            _pressing = _dragging = false;
         }
 
         Invalidate();
