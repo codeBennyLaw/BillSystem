@@ -62,6 +62,9 @@ internal sealed class RecordList : Control, IWheelScroll
 
     private int ContentH => _items.Count * RowH;
 
+    public static int FitHeight(int available)
+        => HeadH + BottomInset + Math.Max(1, (available - HeadH - BottomInset) / RowH) * RowH;
+
     private int ViewportH => Math.Max(1, Height - HeadH - BottomInset);
 
     private int MaxScroll => Math.Max(0, ContentH - ViewportH);

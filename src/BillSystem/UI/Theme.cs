@@ -14,7 +14,7 @@ internal static class Theme
 
     public static readonly Color Text = Color.FromArgb(0xEC, 0xEF, 0xF4);
     public static readonly Color TextSub = Color.FromArgb(0x9B, 0xA3, 0xB2);
-    public static readonly Color TextDim = Color.FromArgb(0x6A, 0x72, 0x80);
+    public static readonly Color TextDim = Color.FromArgb(0x8A, 0x94, 0xA5);
 
     public static readonly Color Accent = Color.FromArgb(0x4C, 0x8D, 0xFF);
     public static readonly Color Good = Color.FromArgb(0x34, 0xD3, 0x99);
@@ -40,6 +40,8 @@ internal static class Theme
     public static readonly Font FontBold = new(Family, 9f, FontStyle.Bold);
     public static readonly Font FontBig = new(Family, 21f, FontStyle.Bold);
     public static readonly Font FontTitle = new(Family, 13.5f, FontStyle.Bold);
+    public static readonly Font FontHeading = new(Family, 17f, FontStyle.Bold);
+    public static readonly Font FontDisplay = new(Family, 32f, FontStyle.Bold);
 
     private static string PickFamily(params string[] candidates)
     {
@@ -299,7 +301,7 @@ internal static class Theme
         ox = 0;
         oy = 0;
         Control top = c;
-        while (top.Parent is not null)
+        while (top.Parent is not null && top is not IBackdropHost)
         {
             ox += top.Left;
             oy += top.Top;

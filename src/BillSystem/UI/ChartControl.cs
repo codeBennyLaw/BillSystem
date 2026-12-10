@@ -60,7 +60,7 @@ internal sealed class ChartControl : Control, IWheelScroll
     {
         base.OnCreateControl();
         AccessibleRole = AccessibleRole.Chart;
-        AccessibleName = "用电量曲线";
+        AccessibleName = "用电趋势";
         AccessibleDescription = "滚轮、拖动或方向键查看历史，End 键回到最新";
     }
 
@@ -344,7 +344,7 @@ internal sealed class ChartControl : Control, IWheelScroll
         _hover = -1;
     }
 
-    private const int PadTop = 34;
+    private const int PadTop = 46;
     private const int PadBottom = 52;
     private const int PadLeftBase = 58;
 
@@ -769,7 +769,7 @@ internal sealed class ChartControl : Control, IWheelScroll
     private void DrawLegend(Graphics g, Rectangle p, bool drawRemain)
     {
         float x = p.Left;
-        float y = 10;
+        float y = 12;
         using var text = new SolidBrush(Theme.TextSub);
         using var sf = new StringFormat { LineAlignment = StringAlignment.Center };
 
@@ -800,13 +800,29 @@ internal sealed class ChartControl : Control, IWheelScroll
             Label(label);
         }
 
-        Item(Theme.Accent, $"用电量（每{UsageAggregator.UnitName(Granularity)}）", false);
+        if (_hasUsage) Item(Theme.Accent, "用电量", false);
         if (drawRemain) Item(Theme.Remain, "剩余电量", true);
         if (drawRemain && VisibleRecharged())
         {
             DrawRechargeMark(g, x + 5.5f, y + 9f, false);
             Label("充值");
         }
+
+        int from = Math.Clamp((int)Math.Floor(_scrollA.Value), 0, _data.Count - 1);
+        int to = Math.Clamp((int)Math.Ceiling(_scrollA.Value + _span) - 1, from, _data.Count - 1);
+        DateTime first = _data[from].Start, last = _data[to].Start;
+        string format = Granularity switch
+        {
+            Granularity.Hour => first.Year == last.Year ? "MM-dd HH:mm" : "yyyy-MM-dd HH:mm",
+            Granularity.Day => first.Year == last.Year ? "MM-dd" : "yyyy-MM-dd",
+            Granularity.Month => "yyyy-MM",
+            _ => "yyyy",
+        };
+        string start = first.ToString(format);
+        string range = from == to ? start : $"{start}  至  {last.ToString(format)}";
+        TextRenderer.DrawText(g, range, Theme.FontSmall,
+            new Rectangle((int)x, (int)y, Math.Max(0, p.Right - (int)x), 18), Theme.TextSub,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
     private void DrawHover(Graphics g, Rectangle p, double yMax, double rMax, bool drawRemain)

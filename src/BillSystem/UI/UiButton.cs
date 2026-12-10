@@ -19,6 +19,7 @@ internal sealed class UiButton : Control
     // 悬停/按下/焦点环都是渐变出来的，不是一下跳过去
     private readonly Anim _hoverA, _downA, _focusA;
     private bool _keyFocus;   // 焦点是键盘给的：鼠标点出来的焦点不画环，太吵
+    private Keys _pressedKey;
 
     public UiButton(string text, BtnKind kind = BtnKind.Ghost)
     {
@@ -71,8 +72,20 @@ internal sealed class UiButton : Control
         if (Enabled && _hoverA.Value > 0.01) Invalidate();
     }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hoverA.To(0); _downA.To(0); }
-    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); _downA.To(1); }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left || !Enabled) return;
+        Focus();
+        _downA.To(1);
+    }
     protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _downA.To(0); }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture) _downA.To(0);
+    }
 
     /// <summary>点出来的焦点不画环，只有 Tab 走过来才画——看这一刻鼠标键是不是按着的就知道。</summary>
     protected override void OnGotFocus(EventArgs e)
@@ -86,6 +99,7 @@ internal sealed class UiButton : Control
     {
         base.OnLostFocus(e);
         _keyFocus = false;
+        _pressedKey = Keys.None;
         _focusA.To(0);
         _downA.To(0);
     }
@@ -94,28 +108,43 @@ internal sealed class UiButton : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (e.KeyCode is Keys.Space or Keys.Enter) _downA.To(1);
+        if (!Enabled || e.KeyCode is not (Keys.Space or Keys.Enter)) return;
+        if (_pressedKey == Keys.None) _pressedKey = e.KeyCode;
+        _downA.To(1);
+        e.Handled = true;
     }
 
     protected override void OnKeyUp(KeyEventArgs e)
     {
         base.OnKeyUp(e);
-        if (e.KeyCode is not (Keys.Space or Keys.Enter)) return;
+        if (e.KeyCode != _pressedKey) return;
+        _pressedKey = Keys.None;
         _downA.To(0);
-        if (Enabled) PerformClick();
+        PerformClick();
+        e.Handled = true;
     }
 
     /// <summary>键盘按下去等于点一下。</summary>
-    public void PerformClick() => OnClick(EventArgs.Empty);
+    public void PerformClick()
+    {
+        if (Enabled) OnClick(EventArgs.Empty);
+    }
 
     protected override bool IsInputKey(Keys keyData)
-        => keyData is Keys.Space || base.IsInputKey(keyData);
+        => keyData is Keys.Space or Keys.Enter || base.IsInputKey(keyData);
 
     protected override void OnEnabledChanged(EventArgs e)
     {
         base.OnEnabledChanged(e);
         // 变灰的一瞬间鼠标可能正停在上面，此时不会再收到 MouseLeave，得自己清掉悬停状态
-        if (!Enabled) { _hoverA.Set(0); _downA.Set(0); _focusA.Set(0); _keyFocus = false; }
+        if (!Enabled)
+        {
+            _hoverA.Set(0);
+            _downA.Set(0);
+            _focusA.Set(0);
+            _keyFocus = false;
+            _pressedKey = Keys.None;
+        }
         Invalidate();
     }
 

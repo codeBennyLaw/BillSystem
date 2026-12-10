@@ -23,6 +23,8 @@ internal sealed class StatCard : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                  | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        TabStop = false;
         _valA = new Anim(this, 0, 420);
         _enterA = new Anim(this, 1, 380);
         _hoverA = new Anim(this, 0, 140);
@@ -30,6 +32,8 @@ internal sealed class StatCard : Control
         BackColor = Theme.Bg;
         Height = 104;
     }
+
+    public bool Primary { get; init; }
 
     /// <summary>
     /// 从下往上淡入一次。<paramref name="delayMs"/> 让同一排的卡片依次错开，
@@ -135,44 +139,54 @@ internal sealed class StatCard : Control
         float en = (float)_enterA.Value;         // 0 = 还没入场，1 = 到位
         if (en <= 0.004f) return;                // 一点没进来就只剩背景，别留个影子
         float hv = (float)_hoverA.Value;
+        bool compact = Height < LogicalToDeviceUnits(146);
 
         // 文字画不了半透明（TextRenderer 不认 alpha），只能往背景色里兑
         Color Fade(Color c) => Theme.Mix(Theme.Bg, c, en);
 
-        // 入场从下面浮上来；鼠标停上去再抬 2 像素
-        int dy = (int)Math.Round((1f - en) * 12f - hv * 2f);
+        int dy = (int)Math.Round((1f - en) * 7f);
         Color value = Fade(Painted);
 
         RectangleF box = Theme.Inner(this);
         box.Y += dy;
-        Theme.Glass(g, box, 16f, 0.12f + 0.88f * hv, 1f, true,
-            hv > 0.01f ? Painted : null, en, hv > 0.01f ? _mouse : null);
+        Theme.Glass(g, box, Primary ? 20f : 13f, (Primary ? 0.26f : 0.06f) + 0.64f * hv, 1f, true,
+            Primary || hv > 0.01f ? Painted : null, en, hv > 0.01f ? _mouse : null);
+        if (Primary)
+        {
+            var highlight = new RectangleF(box.Right - 42f, box.Top + 17f, 22f, 3f);
+            using GraphicsPath shape = Theme.RoundedRect(highlight, 1.5f);
+            using var ink = new SolidBrush(value);
+            g.FillPath(ink, shape);
+        }
 
-        // 左上角一个小色点，跟数字同色，扫一眼就知道哪张卡在报警
-        if (hv > 0.01f)
-            using (var halo = new SolidBrush(Color.FromArgb((int)(56 * hv * en), Painted)))
-                g.FillEllipse(halo, 12f, 12f + dy, 15f, 15f);
-        using (var dot = new SolidBrush(value))
-            g.FillEllipse(dot, 16f, 16f + dy, 7f, 7f);
+        int x = LogicalToDeviceUnits(Primary ? 20 : 16);
+        int titleY = LogicalToDeviceUnits(Primary ? 18 : 11) + dy;
+        TextRenderer.DrawText(g, _title, Primary ? Theme.FontBold : Theme.FontSmall,
+            new Point(x, titleY), Fade(Primary ? Theme.Text : Theme.TextSub), Flags);
 
-        TextRenderer.DrawText(g, _title, Theme.FontSmall, new Point(30, 12 + dy), Fade(Theme.TextSub), Flags);
-
-        var vf = Theme.FontBig;
+        Font vf = Primary ? Theme.FontDisplay : Theme.FontBig;
         string shown = _valA.Running ? _valA.Value.ToString("F" + _decimals) : _value;
         Size vs = TextRenderer.MeasureText(g, shown, vf, Size.Empty, Flags);
-        int vy = 34 + dy;
-        TextRenderer.DrawText(g, shown, vf, new Point(15, vy), value, Flags);
+        int vy = LogicalToDeviceUnits(Primary ? (compact ? 48 : 61) : 28) + dy;
+        TextRenderer.DrawText(g, shown, vf, new Point(x, vy), value, Flags);
 
+        int valueRight = x + vs.Width;
         if (_unit.Length > 0)
         {
             Size us = TextRenderer.MeasureText(g, _unit, Theme.FontSmall, Size.Empty, Flags);
             TextRenderer.DrawText(g, _unit, Theme.FontSmall,
-                new Point(15 + vs.Width + 4, vy + vs.Height - us.Height - 3), Fade(Theme.TextSub), Flags);
+                new Point(valueRight + 5, vy + vs.Height - us.Height - 3), Fade(Theme.TextSub), Flags);
+            valueRight += us.Width + 5;
         }
 
         if (_sub.Length > 0)
+        {
+            int metaX = Primary ? x : valueRight + LogicalToDeviceUnits(8);
+            int metaY = Primary ? Height - LogicalToDeviceUnits(compact ? 29 : 36) + dy : vy;
             TextRenderer.DrawText(g, _sub, Theme.FontSmall,
-                new Rectangle(15, Height - 27 + dy, Math.Max(10, Width - 26), 18), Fade(Theme.TextDim),
-                Flags | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+                new Rectangle(metaX, metaY, Math.Max(0, Width - metaX - x), Primary ? LogicalToDeviceUnits(20) : vs.Height),
+                Fade(Theme.TextSub), Flags | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter
+                | (Primary ? TextFormatFlags.Left : TextFormatFlags.Right));
+        }
     }
 }

@@ -5,7 +5,7 @@ namespace BillSystem.UI;
 
 internal sealed class MainForm : Form
 {
-    private readonly StatCard _cardRemain = new();
+    private readonly StatCard _cardRemain = new() { Primary = true };
     private readonly StatCard _cardToday = new();
     private readonly StatCard _cardMonth = new();
     private readonly StatCard _cardAvg = new();
@@ -15,11 +15,12 @@ internal sealed class MainForm : Form
     private readonly UiLabel _title = new();
     private readonly UiLabel _room = new();
     private readonly UiLabel _status = new();
+    private readonly UiLabel _history = new() { Text = "用电趋势", Font = Theme.FontMid };
 
     private readonly UiButton _btnRecharge = new("充值", BtnKind.Primary);
     private readonly UiButton _btnSettings = new("设置");
     private readonly UiButton _btnRefresh = new("刷新");
-    private readonly UiButton _btnLatest = new("回到最新") { Radius = 11f, Visible = false };
+    private readonly UiButton _btnLatest = new("回到最新", BtnKind.Quiet) { Visible = false };
     private readonly Segment _segG = new();
 
     /// <summary>鼠标停在卡片上时贴出来的那张"折成多少钱"。</summary>
@@ -64,7 +65,7 @@ internal sealed class MainForm : Form
 
         Text = "宿舍电费助手";
         ClientSize = new Size(1080, 700);
-        MinimumSize = new Size(940, 620);
+        MinimumSize = new Size(780, 620);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
@@ -103,7 +104,7 @@ internal sealed class MainForm : Form
     /// </summary>
     private void TabOrder()
     {
-        Control[] order = { _segDorm, _btnRefresh, _btnSettings, _btnRecharge, _segG, _btnLatest };
+        Control[] order = { _btnRefresh, _btnSettings, _btnRecharge, _segDorm, _btnLatest, _segG };
         for (int i = 0; i < order.Length; i++)
         {
             order[i].TabStop = true;
@@ -114,13 +115,12 @@ internal sealed class MainForm : Form
 
     private void Build()
     {
-        _title.Font = Theme.FontTitle;
+        _title.Font = Theme.FontHeading;
         _title.ForeColor = Theme.Text;
-        _title.Text = "宿舍电费助手";
+        _title.Text = "用电概览";
         Controls.Add(_title);
 
-        _room.Font = Theme.FontSmall;
-        _room.ForeColor = Theme.TextDim;
+        _room.ForeColor = Theme.TextSub;
         Controls.Add(_room);
 
         _segDorm.Visible = false;
@@ -131,6 +131,7 @@ internal sealed class MainForm : Form
         Controls.Add(_segDorm);
 
         _status.ForeColor = Theme.TextSub;
+        _status.Font = Theme.FontSmall;
         _status.TextAlign = ContentAlignment.MiddleRight;
         Controls.Add(_status);
 
@@ -149,9 +150,14 @@ internal sealed class MainForm : Form
             RefreshData();
         };
         Controls.Add(_segG);
+        Controls.Add(_history);
 
         _btnRefresh.Click += (_, _) => RefreshRequested?.Invoke();
-        _btnRecharge.Click += (_, _) => RechargeRequested?.Invoke();
+        _btnRecharge.Click += (_, _) =>
+        {
+            if (_cur is null) SettingsRequested?.Invoke();
+            else RechargeRequested?.Invoke();
+        };
         _btnSettings.Click += (_, _) => SettingsRequested?.Invoke();
         _btnLatest.Click += (_, _) => _chart.ScrollToEnd();
 
@@ -209,54 +215,71 @@ internal sealed class MainForm : Form
         }
     }
 
-    private const int Pad = 20;
-
     /// <summary>
     /// 窗口自己也要铺那张柔光底图：只填实色的话，卡片周围会露出一圈明显的接缝。
     /// </summary>
     protected override void OnPaintBackground(PaintEventArgs e)
         => e.Graphics.DrawImageUnscaled(Theme.Backdrop(ClientSize), 0, 0);
 
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        Layout1();
+        Invalidate(true);
+    }
+
     private void Layout1()
     {
         int w = ClientSize.Width, h = ClientSize.Height;
-        int right = w - Pad;
+        bool compact = h < LogicalToDeviceUnits(640);
+        int pad = LogicalToDeviceUnits(w < LogicalToDeviceUnits(900) ? 16 : 24);
+        int gap = LogicalToDeviceUnits(compact ? 8 : 10), right = w - pad;
+        int buttonH = LogicalToDeviceUnits(compact ? 34 : 39);
+        int buttonY = LogicalToDeviceUnits(compact ? 10 : 17);
+        int rechargeW = LogicalToDeviceUnits(104), actionW = LogicalToDeviceUnits(78);
+        _btnRecharge.SetBounds(right - rechargeW, buttonY, rechargeW, buttonH);
+        _btnSettings.SetBounds(_btnRecharge.Left - gap - actionW, buttonY, actionW, buttonH);
+        _btnRefresh.SetBounds(_btnSettings.Left - gap - actionW, buttonY, actionW, buttonH);
 
-        _btnRecharge.SetBounds(right - 92, 20, 92, 34);
-        _btnSettings.SetBounds(_btnRecharge.Left - 10 - 80, 20, 80, 34);
-        _btnRefresh.SetBounds(_btnSettings.Left - 10 - 76, 20, 76, 34);
-
-        _title.SetBounds(Pad, 16, 380, 28);
-        int statusLeft = Math.Max(Pad + 220, _btnRefresh.Left - 240);
-        _status.SetBounds(statusLeft, 24, Math.Max(60, _btnRefresh.Left - 12 - statusLeft), 26);
-
-        // 标题底下这一行：两间以上摆切换器，只有一间（或一间都没有）就写一行字
+        _title.SetBounds(pad + 3, buttonY, LogicalToDeviceUnits(180), buttonH);
+        int roomY = LogicalToDeviceUnits(compact ? 46 : 59);
+        int roomH = LogicalToDeviceUnits(compact ? 30 : 34);
+        int statusW = (w - 2 * pad) / 3;
+        _status.SetBounds(right - statusW, roomY, statusW - 4, roomH);
+        int roomW = Math.Max(1, w - 2 * pad - statusW - gap);
         if (_manyDorms)
         {
-            // 间数多了得掐住宽度，别顶到按钮上
-            _segDorm.FitWidth(76);
-            _segDorm.SetBounds(Pad, 42, Math.Min(_segDorm.Width, Math.Max(80, _btnRefresh.Left - 12 - Pad)), 32);
+            _segDorm.FitWidth(LogicalToDeviceUnits(78));
+            _segDorm.SetBounds(pad, roomY, Math.Min(_segDorm.Width, roomW), roomH);
         }
         else
         {
-            _room.SetBounds(Pad + 2, 44, 560, 18);
+            _room.SetBounds(pad + 3, roomY, roomW, roomH);
         }
 
-        // 五张卡片等分一行
-        const int cardsY = 86, cardH = 104, gap = 14;
-        int cardW = Math.Max(80, (w - Pad * 2 - gap * 4) / 5);
-        StatCard[] cards = Cards;
-        for (int i = 0; i < cards.Length; i++)
-            cards[i].SetBounds(Pad + (cardW + gap) * i, cardsY, cardW, cardH);
+        int cardsY = LogicalToDeviceUnits(compact ? 83 : 102);
+        int tileH = LogicalToDeviceUnits(compact ? 64 : 76);
+        int heroW = (w - 2 * pad) * 30 / 100;
+        _cardRemain.SetBounds(pad, cardsY, heroW, tileH * 2 + gap);
+        int left = _cardRemain.Right + gap;
+        int tileW = (right - left - gap) / 2;
+        int second = left + tileW + gap;
+        int lowerY = cardsY + tileH + gap;
+        _cardToday.SetBounds(left, cardsY, tileW, tileH);
+        _cardMonth.SetBounds(second, cardsY, right - second, tileH);
+        _cardAvg.SetBounds(left, lowerY, tileW, tileH);
+        _cardLeft.SetBounds(second, lowerY, right - second, tileH);
 
-        int rowB = cardsY + cardH + 16;
-        _segG.AutoWidth(58);
-        _segG.SetBounds(Pad, rowB, _segG.Width, 34);
-        _btnLatest.SetBounds(right - 88, rowB + 1, 88, 32);
+        int toolbarY = _cardRemain.Bottom + gap;
+        int toolbarH = LogicalToDeviceUnits(compact ? 33 : 37);
+        int latestW = LogicalToDeviceUnits(96);
+        _history.SetBounds(pad + 4, toolbarY, LogicalToDeviceUnits(128), toolbarH);
+        _segG.AutoWidth(LogicalToDeviceUnits(58));
+        _segG.SetBounds(right - _segG.Width, toolbarY, _segG.Width, toolbarH);
+        _btnLatest.SetBounds(_segG.Left - latestW - gap, toolbarY, latestW, toolbarH);
 
-        int chartTop = rowB + 34 + 14;
-        _chart.SetBounds(Pad, chartTop, Math.Max(100, w - Pad * 2),
-            Math.Max(80, h - Pad - chartTop));
+        int chartTop = toolbarY + toolbarH + LogicalToDeviceUnits(4);
+        _chart.SetBounds(pad, chartTop, Math.Max(100, w - 2 * pad), Math.Max(80, h - pad - chartTop));
     }
 
     protected override void Dispose(bool disposing)
@@ -286,9 +309,7 @@ internal sealed class MainForm : Form
         if (s is not null) _segDorm.Select(s);
 
         _status0 = s?.Poll.Status ?? new PollStatus();
-        _btnRecharge.Enabled = s is not null;
-        _btnRefresh.Enabled = s is not null && !_status0.Busy;
-        _room.Text = s?.Dorm.Label ?? "还没有添加宿舍：到设置里加一间";
+        _room.Text = s?.Dorm.Label ?? "";
 
         _tip.HideTip();
         Layout1();
@@ -348,16 +369,17 @@ internal sealed class MainForm : Form
     private void ApplyStatusText()
     {
         PollStatus st = _status0;
+        _btnRecharge.Text = _cur is null ? "添加宿舍" : "充值";
+        _btnSettings.Visible = _cur is not null;
+        _btnRefresh.Visible = _cur is not null;
         _btnRefresh.Enabled = _cur is not null && !st.Busy;
         _btnRefresh.Text = st.Busy ? "刷新中" : "刷新";
         _status.Say(
-            st.Busy ? "正在查询…"
-                : st.Error is not null ? $"更新失败：{Fmt.Clip(st.Error, 34)}"
+            _cur is null ? ""
+                : st.Error is not null && !st.Busy ? $"刷新失败 · {Fmt.Clip(st.Error, 34)}"
                 : st.LastSuccess is { } t ? $"已更新 · {Fmt.Ago(t)}"
-                : "等待首次查询",
-            st.Error is not null ? Theme.Bad
-                : st.Busy ? Theme.Accent
-                : Theme.TextSub);
+                : st.Busy ? "" : "等待首次查询",
+            st.Error is not null && !st.Busy ? Theme.Bad : Theme.TextSub);
     }
 
     private void UpdateCards(Summary s)
