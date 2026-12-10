@@ -29,11 +29,17 @@ internal static class Program
             return;
         }
 
-        using var mutex = new Mutex(true, @"Local\BillSystem.SingleInstance", out bool created);
+
+        bool silent = args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
+
+        using var mutex = new Mutex(true, InstanceBridge.SingleInstanceMutexName, out bool created);
         if (!created)
         {
-            MessageBox.Show("宿舍电费助手已经在运行了（看任务栏左侧或托盘图标）。", "宿舍电费助手",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!silent && !InstanceBridge.SignalShowMain())
+            {
+                MessageBox.Show("宿舍电费助手已经在运行了（看任务栏左侧或托盘图标）。", "宿舍电费助手",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
             return;
         }
 
@@ -48,7 +54,6 @@ internal static class Program
         Application.ThreadException += (_, e) => Crash(e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Crash(e.ExceptionObject as Exception);
 
-        bool silent = args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
         Application.Run(new TrayContext(silent));
     }
 

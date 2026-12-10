@@ -13,6 +13,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly AppConfig _cfg;
     private readonly ElectricityApi _api = new();
     private readonly RechargeApi _rechargeApi = new();
+    private readonly InstanceBridge _bridge = new();
     private readonly NotifyIcon _tray = new();
     private readonly ContextMenuStrip _menu = new();
     private readonly ToolStripMenuItem _menuRecharge = new("充值…");
@@ -53,6 +54,17 @@ internal sealed class TrayContext : ApplicationContext
         _main.RechargeRequested += OpenRecharge;
         _main.SettingsRequested += OpenSettings;
         _main.DormSwitched += SelectDorm;
+
+        _bridge.ShowRequested += () =>
+        {
+            if (_main.IsHandleCreated && !_main.IsDisposed)
+                _main.BeginInvoke(ShowMain);
+        };
+        _bridge.ShutdownRequested += () =>
+        {
+            if (_main.IsHandleCreated && !_main.IsDisposed)
+                _main.BeginInvoke(ExitApp);
+        };
 
         SyncSessions();
         if (!silent) _main.ShowAndFocus();
@@ -370,6 +382,7 @@ internal sealed class TrayContext : ApplicationContext
             _rechargeForm?.Dispose();
             _main.Dispose();
             _api.Dispose();
+            _bridge.Dispose();
             _rechargeApi.Dispose();
             Glyphs.DestroyIcon(_trayIcon);
         }

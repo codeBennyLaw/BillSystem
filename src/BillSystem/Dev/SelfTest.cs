@@ -341,6 +341,7 @@ internal static class SelfTest
 
         QrSelfTest.Run(Check);
         CheckVersion(Check);
+        CheckBackend(Check);
 
         log.AppendLine();
         log.AppendLine(failed == 0 ? "全部通过" : $"{failed} 项失败");
@@ -364,6 +365,30 @@ internal static class SelfTest
         check("2.0.0 不低于 2.0.0", !AppVersion.IsNewer("2.0.0", "2.0.0"), "");
         check("正式版高于同号预发布版", AppVersion.IsNewer("2.0.0", "2.0.0-rc.1") && !AppVersion.IsNewer("2.0.0-rc.1", "2.0.0"), "");
         check("非法版本字符串返回 false", !AppVersion.TryParse("abc", out _), "");
+    }
+
+    private static void CheckBackend(Action<string, bool, string> check)
+    {
+        check("轮询失败 1 次退避 30 秒", PollService.RetryDelay(1) == TimeSpan.FromSeconds(30), PollService.RetryDelay(1).ToString());
+        check("轮询失败 2 次退避 1 分钟", PollService.RetryDelay(2) == TimeSpan.FromMinutes(1), PollService.RetryDelay(2).ToString());
+        check("轮询失败 3 次退避 2 分钟", PollService.RetryDelay(3) == TimeSpan.FromMinutes(2), PollService.RetryDelay(3).ToString());
+        check("轮询失败 5 次封顶 5 分钟", PollService.RetryDelay(5) == TimeSpan.FromMinutes(5), PollService.RetryDelay(5).ToString());
+
+        // 原子配置持久化与 .bak 损坏恢复
+        var cfg = new AppConfig();
+        cfg.Dorms.Add(new Dorm(43, 422));
+        cfg.CurrentDorm = "B43-R422";
+        cfg.Save();
+        // 第二次保存生成 .bak
+        cfg.WidgetOffsetX = 12;
+        cfg.Save();
+        check("配置原子保存且生成备份", File.Exists(AppConfig.ConfigPath) && File.Exists(AppConfig.BackupConfigPath), "");
+
+        // 破坏主配置文件后，应自动从备份恢复
+        File.WriteAllText(AppConfig.ConfigPath, "{ corrupted json");
+        AppConfig recovered = AppConfig.Load();
+        check("主配置损坏时从备份恢复宿舍列表", recovered.Dorms.Count == 1 && recovered.Dorms[0].Key == "B43-R422",
+            recovered.Dorms.Count.ToString());
     }
 
     private static void CheckStore(Action<string, bool, string> check)

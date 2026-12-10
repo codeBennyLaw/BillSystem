@@ -58,33 +58,15 @@ public sealed class RechargeApi : IDisposable
     public const string CheckEndpoint = Root + "check-order-cb";
     public const string HistoryEndpoint = Root + "orderQueryWithPage";
 
-    private const string Referer = "http://202.192.240.231/recharge.html";
-
     /// <summary>网页里写死的上下限，这边照抄，免得白跑一趟。</summary>
     public const int MinYuan = 1;
     public const int MaxYuan = 1000;
 
     private readonly HttpClient _http;
 
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        NumberHandling = JsonNumberHandling.AllowReadingFromString,
-    };
-
     public RechargeApi()
     {
-        var handler = new HttpClientHandler
-        {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-            UseProxy = false,
-        };
-
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36");
-        _http.DefaultRequestHeaders.Referrer = new Uri(Referer);
-        _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        _http = CampusHttp.CreateCampusClient();
     }
 
     // ---------- 下单 ----------
@@ -225,7 +207,7 @@ public sealed class RechargeApi : IDisposable
     {
         try
         {
-            return JsonSerializer.Deserialize<Envelope<T>>(json, JsonOpts);
+            return JsonSerializer.Deserialize<Envelope<T>>(json, CampusHttp.JsonOpts);
         }
         catch (JsonException ex)
         {

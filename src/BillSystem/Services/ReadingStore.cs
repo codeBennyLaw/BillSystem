@@ -16,6 +16,7 @@ public sealed class ReadingStore
     private readonly List<Reading> _readings = new();
     private readonly Dictionary<DateTime, int> _bySlot = new();
     private readonly object _gate = new();
+    private long _version;
 
     public string FilePath { get; }
     public int Building { get; }
@@ -38,6 +39,9 @@ public sealed class ReadingStore
     {
         lock (_gate) return new List<Reading>(_readings);
     }
+
+    /// <summary>读数有实质变化时递增，用于让上层缓存按需失效。</summary>
+    public long Version { get { lock (_gate) return _version; } }
 
     public int Count
     {
@@ -74,6 +78,7 @@ public sealed class ReadingStore
                 // 跟这一格里已经有的一模一样（电表还没上传新读数）：不用再写一行。这是文件里重复行最主要的来源
                 if (same) return false;
 
+                _version++;
                 Append(r);          // 文件只追加，载入时这一行会覆盖前面那条
                 return true;
             }
@@ -83,6 +88,7 @@ public sealed class ReadingStore
             // 正常都是递增的，偶尔乱序时兜一下
             if (_readings.Count > 1 && _readings[^2].SlotTime > r.SlotTime) Resort();
 
+            _version++;
             Append(r);
             return true;
         }
@@ -154,9 +160,7 @@ public sealed class ReadingStore
             foreach (Reading r in _readings)
                 sb.Append(JsonSerializer.Serialize(r)).Append(Environment.NewLine);
 
-            string tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
-            File.Move(tmp, FilePath, overwrite: true);
+            AtomicFile.WriteAllText(FilePath, sb.ToString());
         }
         catch (Exception)
         {

@@ -134,27 +134,25 @@ public sealed class AppConfig
         Converters = { new JsonStringEnumConverter() },
     };
 
+    private static readonly object SaveGate = new();
+    private static readonly System.Text.UTF8Encoding Utf8NoBom = new(false);
+
+    [JsonIgnore]
+    public static string BackupConfigPath => ConfigPath + ".bak";
+
     public static AppConfig Load()
     {
-        try
+        Directory.CreateDirectory(DataDir);
+
+        // 优先读主配置；如果上次断电/异常导致主配置损坏，自动从 .bak 恢复
+        foreach (string candidate in new[] { ConfigPath, BackupConfigPath })
         {
-            Directory.CreateDirectory(DataDir);
-            if (File.Exists(ConfigPath))
+            if (TryReadConfig(candidate) is { } loaded)
             {
-                var cfg = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(ConfigPath), JsonOpts);
-                if (cfg is not null)
-                {
-                    cfg.Normalize();
-                    // 顺手写回去：新版本加的字段和被 Normalize 夹回范围的值都落进文件，
-                    // 自己翻 config.json 时看到的就是程序真在用的那份
-                    cfg.Save();
-                    return cfg;
-                }
+                loaded.Normalize();
+                loaded.Save();
+                return loaded;
             }
-        }
-        catch
-        {
-            // 配置坏了就用默认值，不该因此打不开程序
         }
 
         var fresh = new AppConfig();
@@ -162,16 +160,31 @@ public sealed class AppConfig
         return fresh;
     }
 
-    public void Save()
+    private static AppConfig? TryReadConfig(string path)
     {
         try
         {
-            Directory.CreateDirectory(DataDir);
-            File.WriteAllText(ConfigPath, JsonSerializer.Serialize(this, JsonOpts));
+            if (!File.Exists(path)) return null;
+            return JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(path, Utf8NoBom), JsonOpts);
         }
         catch
         {
-            // 写不进去也不影响本次运行
+            return null;
+        }
+    }
+
+    public void Save()
+    {
+        lock (SaveGate)
+        {
+            try
+            {
+                Services.AtomicFile.WriteAllText(ConfigPath, JsonSerializer.Serialize(this, JsonOpts), BackupConfigPath);
+            }
+            catch
+            {
+                // 写不进去也不影响本次运行
+            }
         }
     }
 

@@ -28,23 +28,11 @@ public sealed class ElectricityApi : IDisposable
     public const string Endpoint =
         "http://202.192.240.231/scp-api/electricity-recharge/getCurrentRemaining_v2";
 
-    private const string Referer = "http://202.192.240.231/recharge.html";
-
     private readonly HttpClient _http;
 
     public ElectricityApi()
     {
-        var handler = new HttpClientHandler
-        {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-            UseProxy = false, // 校园网直连，别被系统代理绕进去
-        };
-
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36");
-        _http.DefaultRequestHeaders.Referrer = new Uri(Referer);
-        _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        _http = CampusHttp.CreateCampusClient();
     }
 
     public async Task<Reading> QueryAsync(int building, int room, CancellationToken ct = default)
@@ -81,11 +69,7 @@ public sealed class ElectricityApi : IDisposable
         Envelope? env;
         try
         {
-            env = JsonSerializer.Deserialize<Envelope>(json, new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true,
-                NumberHandling = JsonNumberHandling.AllowReadingFromString,
-            });
+            env = JsonSerializer.Deserialize<Envelope>(json, CampusHttp.JsonOpts);
         }
         catch (JsonException ex)
         {
