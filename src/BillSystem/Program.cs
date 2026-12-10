@@ -1,4 +1,5 @@
 using BillSystem.Dev;
+using BillSystem.Installer;
 using BillSystem.Models;
 using BillSystem.Services;
 using BillSystem.UI;
@@ -10,6 +11,12 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0].Equals("--setup", StringComparison.OrdinalIgnoreCase))
+        {
+            Environment.ExitCode = InstallerCommand.Run(args[1..]);
+            return;
+        }
+
         if (args.Any(a => a.Equals("--selftest", StringComparison.OrdinalIgnoreCase)))
         {
             AppConfig.UseSandbox(Sandbox("selftest"));

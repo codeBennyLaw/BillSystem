@@ -1,7 +1,6 @@
 using System.Diagnostics;
-using System.IO.Compression;
-using System.Reflection;
 using BillSystem.Models;
+using BillSystem.Services;
 using BillSystem.Shared;
 
 namespace BillSystem.Installer;
@@ -14,26 +13,17 @@ internal sealed class InstallOptions
     public bool CreateDesktopShortcut { get; init; } = true;
     public bool CreateStartMenuShortcut { get; init; } = true;
     public bool StartWithWindows { get; init; }
-    public bool LaunchAfterInstall { get; init; } = true;
     public int WaitPid { get; init; }
-    public string? PayloadDir { get; init; }
 }
 
 internal readonly record struct InstallProgress(double Fraction, string Message);
 
 /// <summary>
-/// 安装与原地升级引擎：优雅停止旧实例、保留或迁移历史数据、解压新版本程序、
-/// 写入快捷方式与系统卸载注册表，并在完成后启动主程序。
+/// 使用原生安装程序解包到临时目录的主程序完成安装和升级。
 /// </summary>
 internal static class InstallerEngine
 {
-    public const string PayloadResourceName = "BillSystem.Installer.payload.zip";
-    private const string ShutdownEventName = @"Local\BillSystem.Shutdown";
-
-    public static bool HasEmbeddedPayload() =>
-        Assembly.GetExecutingAssembly().GetManifestResourceInfo(PayloadResourceName) is not null;
-
-    public static async Task InstallAsync(
+    public static async Task<string> InstallAsync(
         InstallOptions opts,
         IProgress<InstallProgress>? progress,
         CancellationToken ct)
@@ -41,7 +31,13 @@ internal static class InstallerEngine
         if (string.IsNullOrWhiteSpace(opts.InstallDir))
             throw new InvalidOperationException("请先选择一个有效的安装目录。");
 
+        string? sourceExe = Environment.ProcessPath;
+        if (!string.Equals(Path.GetFileName(sourceExe), InstallLocator.ExecutableName, StringComparison.OrdinalIgnoreCase)
+            || File.Exists(Path.ChangeExtension(sourceExe, ".dll")))
+            throw new InvalidOperationException("请运行完整的 BillSystem 安装包。");
+
         string targetDir = InstallLocator.NormalizeDir(opts.InstallDir);
+        string exePath = Path.Combine(targetDir, InstallLocator.ExecutableName);
         ValidateTargetDirectory(targetDir);
 
         progress?.Report(new InstallProgress(0.08, "正在关闭运行中的宿舍电费助手…"));
@@ -60,18 +56,10 @@ internal static class InstallerEngine
 
         ct.ThrowIfCancellationRequested();
         progress?.Report(new InstallProgress(0.28, "正在写入程序文件…"));
-        long installedBytes = ExtractPayload(targetDir, opts.PayloadDir, p =>
-        {
-            double frac = 0.28 + p * 0.56;
-            progress?.Report(new InstallProgress(frac, $"正在写入程序文件… {(int)(p * 100)}%"));
-        }, ct);
-
-        string exePath = Path.Combine(targetDir, InstallLocator.ExecutableName);
-        if (!File.Exists(exePath))
-            throw new InvalidOperationException("安装包未包含 BillSystem.exe，请重新下载完整安装包。");
+        InstallExecutable(sourceExe!, exePath, ct);
 
         // 单文件版升级覆盖旧版多文件目录时，清理旧版残留的程序元文件（绝不触碰 data 目录）
-        CleanLegacySidecarFiles(targetDir, opts.PayloadDir);
+        CleanLegacySidecarFiles(targetDir);
 
         progress?.Report(new InstallProgress(0.88, "正在注册快捷方式与卸载信息…"));
         if (opts.CreateStartMenuShortcut)
@@ -81,27 +69,26 @@ internal static class InstallerEngine
             ShortcutHelper.TryCreate(ShortcutHelper.DesktopShortcutPath, exePath, targetDir, "宿舍电费助手", exePath);
 
         InstallLocator.SetStartup(exePath, opts.StartWithWindows);
-        InstallLocator.WriteInstallMetadata(targetDir, AppVersion.Current, installedBytes);
-
-        progress?.Report(new InstallProgress(0.96, opts.LaunchAfterInstall ? "安装完成，正在启动宿舍电费助手…" : "安装完成"));
-
-        if (opts.LaunchAfterInstall)
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo(exePath)
-                {
-                    UseShellExecute = true,
-                    WorkingDirectory = targetDir,
-                });
-            }
-            catch
-            {
-                // 启动失败不回滚已完成的安装
-            }
-        }
+        InstallLocator.WriteInstallMetadata(targetDir, AppVersion.Current, new FileInfo(exePath).Length);
 
         progress?.Report(new InstallProgress(1.0, "安装完成"));
+        return exePath;
+    }
+
+    public static void LaunchApp(string exePath)
+    {
+        try
+        {
+            using Process? app = Process.Start(new ProcessStartInfo(exePath)
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(exePath)!,
+            });
+        }
+        catch
+        {
+            // 启动失败不回滚已完成的安装
+        }
     }
 
     private static void ValidateTargetDirectory(string targetDir)
@@ -126,24 +113,17 @@ internal static class InstallerEngine
 
     private static async Task StopRunningAppAsync(int waitPid, CancellationToken ct)
     {
-        try
-        {
-            using EventWaitHandle ev = EventWaitHandle.OpenExisting(ShutdownEventName);
-            ev.Set();
-        }
-        catch
-        {
-            // 没有注册该事件的旧版进程或当前未运行
-        }
+        InstanceBridge.SignalShutdown();
 
-        if (waitPid > 0)
+        if (waitPid > 0 && waitPid != Environment.ProcessId)
         {
             try
             {
                 using Process proc = Process.GetProcessById(waitPid);
-                await WaitForExitAsync(proc, 4000, ct).ConfigureAwait(false);
+                if (proc.ProcessName.Equals("BillSystem", StringComparison.OrdinalIgnoreCase))
+                    await WaitForExitAsync(proc, 4000, ct).ConfigureAwait(false);
             }
-            catch
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
             }
         }
@@ -153,9 +133,13 @@ internal static class InstallerEngine
         {
             ct.ThrowIfCancellationRequested();
             Process[] list = Process.GetProcessesByName("BillSystem");
-            int count = list.Length;
-            foreach (Process p in list) p.Dispose();
-            if (count == 0) return;
+            bool running = false;
+            foreach (Process p in list)
+            {
+                running |= p.Id != Environment.ProcessId;
+                p.Dispose();
+            }
+            if (!running) return;
             await Task.Delay(150, ct).ConfigureAwait(false);
         }
 
@@ -163,7 +147,7 @@ internal static class InstallerEngine
         {
             try
             {
-                if (!p.HasExited)
+                if (p.Id != Environment.ProcessId && !p.HasExited)
                 {
                     p.CloseMainWindow();
                     if (!p.WaitForExit(1000))
@@ -215,93 +199,24 @@ internal static class InstallerEngine
         }
     }
 
-    private static long ExtractPayload(
-        string targetDir,
-        string? payloadDir,
-        Action<double>? report,
-        CancellationToken ct)
+    private static void InstallExecutable(string sourceExe, string targetExe, CancellationToken ct)
     {
-        if (!string.IsNullOrWhiteSpace(payloadDir) && Directory.Exists(payloadDir))
-            return CopyDirectoryPayload(payloadDir, targetDir, report, ct);
-
-        using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(PayloadResourceName);
-        if (stream is null)
-            throw new InvalidOperationException("当前安装程序未内嵌发布包（请通过 publish.bat 打包生成完整安装程序）。");
-
-        using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
-        var entries = archive.Entries.Where(e => !string.IsNullOrEmpty(e.Name)).ToList();
-        long totalBytes = 0;
-        string rootPrefix = targetDir.EndsWith(Path.DirectorySeparatorChar)
-            ? targetDir
-            : targetDir + Path.DirectorySeparatorChar;
-
-        for (int i = 0; i < entries.Count; i++)
+        if (InstallLocator.PathsEqual(sourceExe, targetExe)) return;
+        string staged = $"{targetExe}.{Guid.NewGuid():N}.tmp";
+        try
         {
+            File.Copy(sourceExe, staged);
             ct.ThrowIfCancellationRequested();
-            ZipArchiveEntry entry = entries[i];
-
-            string normEntry = entry.FullName.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
-            // 绝不覆盖用户 data 目录
-            if (normEntry.StartsWith("data" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string destPath = Path.GetFullPath(Path.Combine(targetDir, normEntry));
-            if (!destPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string? parent = Path.GetDirectoryName(destPath);
-            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-
-            WriteWithRetry(destPath, () =>
-            {
-                using Stream src = entry.Open();
-                using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
-                src.CopyTo(dst);
-            });
-
-            totalBytes += entry.Length;
-            report?.Invoke((double)(i + 1) / Math.Max(1, entries.Count));
+            WriteWithRetry(() => File.Move(staged, targetExe, overwrite: true), ct);
         }
-
-        return totalBytes;
+        finally
+        {
+            try { File.Delete(staged); } catch { }
+        }
     }
 
-    private static long CopyDirectoryPayload(
-        string payloadDir,
-        string targetDir,
-        Action<double>? report,
-        CancellationToken ct)
+    private static void CleanLegacySidecarFiles(string targetDir)
     {
-        string[] files = Directory.GetFiles(payloadDir, "*", SearchOption.AllDirectories);
-        long totalBytes = 0;
-
-        for (int i = 0; i < files.Length; i++)
-        {
-            ct.ThrowIfCancellationRequested();
-            string src = files[i];
-            string rel = Path.GetRelativePath(payloadDir, src);
-            if (rel.StartsWith("data" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string dest = Path.Combine(targetDir, rel);
-            string? parent = Path.GetDirectoryName(dest);
-            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-
-            WriteWithRetry(dest, () => File.Copy(src, dest, overwrite: true));
-            totalBytes += new FileInfo(dest).Length;
-            report?.Invoke((double)(i + 1) / Math.Max(1, files.Length));
-        }
-
-        return totalBytes;
-    }
-
-    private static void CleanLegacySidecarFiles(string targetDir, string? payloadDir)
-    {
-        // 如果 payloadDir 模式里本身带了 BillSystem.dll（框架依赖调试包），就不清理
-        if (!string.IsNullOrWhiteSpace(payloadDir)
-            && File.Exists(Path.Combine(payloadDir, "BillSystem.dll")))
-            return;
-
         string[] legacyFiles =
         {
             "BillSystem.dll",
@@ -318,10 +233,11 @@ internal static class InstallerEngine
         }
     }
 
-    private static void WriteWithRetry(string path, Action write)
+    private static void WriteWithRetry(Action write, CancellationToken ct)
     {
         for (int attempt = 0; attempt < 6; attempt++)
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
                 write();

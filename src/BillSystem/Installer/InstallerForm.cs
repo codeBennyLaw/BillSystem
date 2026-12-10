@@ -44,6 +44,9 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
     private CancellationTokenSource? _cts;
     private bool _busy;
 
+    public bool Succeeded { get; private set; }
+    public string? LaunchPath { get; private set; }
+
     public InstallerForm(InstallerArgs args)
     {
         _args = args;
@@ -327,12 +330,9 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
             StartWithWindows = _args.UpdateMode
                 ? InstallLocator.IsStartupEnabled()
                 : _tglStartup.Checked,
-            LaunchAfterInstall = _args.UpdateMode
-                ? (_args.Relaunch || !_args.NoLaunch)
-                : _tglLaunch.Checked,
             WaitPid = _args.WaitPid,
-            PayloadDir = _args.PayloadDir,
         };
+        bool launch = _args.UpdateMode ? _args.Relaunch || !_args.NoLaunch : _tglLaunch.Checked;
 
         var reporter = new Progress<InstallProgress>(p =>
         {
@@ -343,7 +343,10 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
 
         try
         {
-            await InstallerEngine.InstallAsync(options, reporter, _cts.Token);
+            CancellationToken ct = _cts.Token;
+            string exePath = await Task.Run(() => InstallerEngine.InstallAsync(options, reporter, ct), ct);
+            Succeeded = true;
+            LaunchPath = launch ? exePath : null;
             _busy = false;
             Close();
         }
@@ -412,6 +415,14 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
 
     protected override void OnPaintBackground(PaintEventArgs e)
         => e.Graphics.DrawImageUnscaled(BackdropImage, 0, 0);
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (!_busy || e.CloseReason != CloseReason.UserClosing) return;
+        _cts?.Cancel();
+        e.Cancel = true;
+    }
 
     protected override void Dispose(bool disposing)
     {

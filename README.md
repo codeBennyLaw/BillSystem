@@ -169,7 +169,7 @@ GDI+ 没有背景模糊可用，所以不是真去模糊：**每个窗口尺寸�
 需要 .NET 8 SDK，没有任何 NuGet 依赖。
 
 ```bat
-build.bat            :: 编译主程序与安装程序（Release）
+build.bat            :: 编译主程序（Release）
 run.bat              :: 编译并启动主程序
 publish.bat          :: 打包单文件 exe 安装程序（自带 .NET 8 运行时，见下）
 ```
@@ -182,7 +182,7 @@ dotnet build -c Release
 bin/Release/net8.0-windows/BillSystem.exe
 ```
 
-**打包发布**：`publish.bat` 会先将主程序打成自带 .NET 8 运行时的单文件负载，再嵌进安装程序生成 `publish\BillSystem-Setup-2.0.0.exe`。将该 `.exe` 上传至 GitHub Release（标签直接使用三段版本号 `2.0.0`，不再带 `v` 前缀）后，新用户双击即可安装，旧版绿色压缩包用户可直接识别原目录并保留 `data\` 原地升级，已安装用户也可在“设置 → 关于”里一键检查并自动更新。
+打包另需 x64 MinGW-w64，将 `gcc.exe` 和 `windres.exe` 所在目录加入 `PATH`。`publish.bat` 会生成 `publish\BillSystem-Setup-2.0.0.exe`。原生安装程序用 Windows 的 LZMS 压缩封装自带 .NET 8 的主程序，双击即可离线安装。安装结束后向导会自动退出。GitHub Release 使用三段版本标签 `2.0.0`，安装包可供应用内「设置 → 关于」下载更新。
 
 命令行开关：
 
@@ -271,10 +271,14 @@ src/BillSystem.Shared/
   InstallLocator.cs     旧版/现有安装目录多源探测、安装与卸载元数据注册表读写
   ShortcutHelper.cs     零依赖 COM（IShellLinkW）桌面与开始菜单快捷方式管理
 
+src/BillSystem/Installer/
+  InstallerCommand.cs  安装向导入口，接收自动升级和静默安装参数
+  InstallerEngine.cs   停止旧进程、保留或迁移 data、替换应用并注册安装信息
+  InstallerForm.cs     液态玻璃安装与原地升级向导窗口
+
 src/BillSystem.Installer/
-  Program.cs            独立安装程序入口（向导模式 / --update 自动升级 / --silent 静默）
-  InstallerEngine.cs    停止旧进程、保留/迁移 data 目录、解压单文件负载、清理旧版元文件
-  InstallerForm.cs      液态玻璃安装与原地升级向导窗口
+  Setup.c              原生安装程序入口，解包、启动向导并清理临时文件
+  Setup.rc             内嵌压缩包、清单及文件版本信息
 ```
 
 `UsageAggregator` 是最值得先看的一块：所有图表数字都从那里出来，改动前最好先跑 `--selftest`。

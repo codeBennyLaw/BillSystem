@@ -245,12 +245,18 @@ public sealed class UpdateService : IDisposable
             ? InstallLocator.CurrentAppDir()
             : InstallLocator.NormalizeDir(installDir);
 
-        string args = $"--update --install-dir \"{targetDir}\" --wait-pid {Environment.ProcessId} --relaunch";
-        Process.Start(new ProcessStartInfo(installerExePath, args)
+        var start = new ProcessStartInfo(installerExePath)
         {
             UseShellExecute = true,
             WorkingDirectory = Path.GetDirectoryName(installerExePath) ?? Path.GetTempPath(),
-        });
+        };
+        start.ArgumentList.Add("--update");
+        start.ArgumentList.Add("--install-dir");
+        start.ArgumentList.Add(targetDir);
+        start.ArgumentList.Add("--wait-pid");
+        start.ArgumentList.Add(Environment.ProcessId.ToString());
+        start.ArgumentList.Add("--relaunch");
+        using Process? installer = Process.Start(start);
     }
 
     public static void OpenUrl(string url)

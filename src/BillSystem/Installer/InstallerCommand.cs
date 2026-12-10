@@ -8,25 +8,28 @@ internal sealed record InstallerArgs(
     string? InstallDir,
     int WaitPid,
     bool Relaunch,
-    bool NoLaunch,
-    string? PayloadDir);
+    bool NoLaunch);
 
-internal static class Program
+internal static class InstallerCommand
 {
-    [STAThread]
-    private static void Main(string[] args)
+    public static int Run(string[] args)
     {
         InstallerArgs parsed = ParseArgs(args);
-
-        if (parsed.SilentMode)
+        using var setup = new Mutex(false, @"Local\BillSystem.Setup", out bool created);
+        if (!created)
         {
-            Environment.ExitCode = RunSilent(parsed);
-            return;
+            if (!parsed.SilentMode)
+                MessageBox.Show("已有安装程序正在运行。", "宿舍电费助手", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return 1;
         }
+
+        if (parsed.SilentMode) return RunSilent(parsed);
 
         ApplicationConfiguration.Initialize();
         using var form = new InstallerForm(parsed);
         Application.Run(form);
+        if (form.LaunchPath is { } exePath) InstallerEngine.LaunchApp(exePath);
+        return form.Succeeded ? 0 : 1;
     }
 
     private static int RunSilent(InstallerArgs args)
@@ -46,12 +49,11 @@ internal static class Program
                 CreateDesktopShortcut = !args.UpdateMode,
                 CreateStartMenuShortcut = true,
                 StartWithWindows = InstallLocator.IsStartupEnabled(),
-                LaunchAfterInstall = args.Relaunch || !args.NoLaunch,
                 WaitPid = args.WaitPid,
-                PayloadDir = args.PayloadDir,
             };
 
-            InstallerEngine.InstallAsync(options, null, CancellationToken.None).GetAwaiter().GetResult();
+            string exePath = InstallerEngine.InstallAsync(options, null, CancellationToken.None).GetAwaiter().GetResult();
+            if (args.Relaunch || !args.NoLaunch) InstallerEngine.LaunchApp(exePath);
             return 0;
         }
         catch
@@ -63,7 +65,7 @@ internal static class Program
     private static InstallerArgs ParseArgs(string[] args)
     {
         bool update = false, silent = false, relaunch = false, noLaunch = false;
-        string? installDir = null, payloadDir = null;
+        string? installDir = null;
         int waitPid = 0;
 
         for (int i = 0; i < args.Length; i++)
@@ -75,13 +77,11 @@ internal static class Program
             else if (a.Equals("--no-launch", StringComparison.OrdinalIgnoreCase)) noLaunch = true;
             else if (a.Equals("--install-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 installDir = args[++i];
-            else if (a.Equals("--payload-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
-                payloadDir = args[++i];
             else if (a.Equals("--wait-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length
                      && int.TryParse(args[++i], out int pid))
                 waitPid = pid;
         }
 
-        return new InstallerArgs(update, silent, installDir, waitPid, relaunch, noLaunch, payloadDir);
+        return new InstallerArgs(update, silent, installDir, waitPid, relaunch, noLaunch);
     }
 }
