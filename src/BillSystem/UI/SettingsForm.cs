@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using BillSystem.Models;
 using BillSystem.Services;
+using BillSystem.Shared;
 
 namespace BillSystem.UI;
 
@@ -39,6 +40,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         Alert,
         Widget,
         Data,
+        About,
     }
 
     private readonly AppConfig _cfg;
@@ -100,6 +102,28 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     private readonly UiSpin _offsetX = new() { Minimum = 0, Maximum = 2000, Step = 2 };
     private readonly UiToggle _tglAutoStart = new("开机自动启动");
 
+    private readonly UpdateService _updater = new();
+    private readonly UiButton _btnCheckUpdate = new("检查更新", BtnKind.Primary) { Radius = 6f };
+    private readonly UiButton _btnCancelUpdate = new("取消下载") { Radius = 6f, Visible = false };
+    private readonly UiButton _btnOpenRelease = new("发布页") { Radius = 6f };
+    private readonly UiProgress _updateProgress = new() { Visible = false };
+    private readonly UiLabel _updateStatus = new()
+    {
+        Text = "点击“检查更新”获取 GitHub Release 最新版本",
+        Font = Theme.FontSmall,
+        ForeColor = Theme.TextSub,
+    };
+    private readonly UiLabel _updateNotes = new()
+    {
+        Text = "自动下载最新 .exe 安装包并原地升级，完整保留历史电量与配置。",
+        Font = Theme.FontSmall,
+        ForeColor = Theme.TextDim,
+        Wrap = true,
+    };
+    private CancellationTokenSource? _updateCts;
+    private bool _updating;
+    private string _latestReleaseUrl = UpdateService.ReleasesPageUrl;
+
     /// <summary>切页时只摘不销毁的那些（填过的值、试出来的结果都留着）。</summary>
     private readonly HashSet<Control> _keep = new();
 
@@ -111,6 +135,9 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
 
     /// <summary>点了保存、配置已经写回去了。外面靠它立刻让新设置生效（窗口还开着）。</summary>
     public event Action? Saved;
+
+    /// <summary>自动下载安装包完成并拉起更新安装程序后发出，通知主程序优雅退出。</summary>
+    public event Action? UpdateInstallLaunched;
 
     /// <summary>每组卡片的位置（画进底图用），以及正在排的那一组从哪儿开始。</summary>
     private readonly List<RectangleF> _cards = new();
@@ -158,6 +185,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
                      _segAlertDorm, _tglNotify, _btnNotifyTest,
                      _tglMail, _btnMailTest, _mailResult, _newMail, _btnAddMail,
                      _tglWidget, _tglExtra, _offsetX, _tglAutoStart,
+                     _btnCheckUpdate, _btnCancelUpdate, _btnOpenRelease, _updateProgress, _updateStatus, _updateNotes,
                  })
             _keep.Add(c);
 
@@ -174,7 +202,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         foreach ((string text, Page p) in new[]
                  {
                      ("宿舍", Page.Dorms), ("提醒", Page.Alert),
-                     ("组件", Page.Widget), ("数据", Page.Data),
+                     ("组件", Page.Widget), ("数据", Page.Data), ("关于", Page.About),
                  })
             _tabs.Add(text, p);
         _tabs.AutoWidth(84);
@@ -234,6 +262,9 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
             if (AlertDorm is { } d) TestNotifyRequested?.Invoke(d);
         };
         _btnMailTest.Click += async (_, _) => await TestMailAsync();
+        _btnCheckUpdate.Click += async (_, _) => await CheckAndUpdateAsync();
+        _btnCancelUpdate.Click += (_, _) => _updateCts?.Cancel();
+        _btnOpenRelease.Click += (_, _) => UpdateService.OpenUrl(_latestReleaseUrl);
     }
 
     /// <summary>换页：上一页的控件收走，重新排这一页，窗口高度按内容定。</summary>
@@ -271,7 +302,8 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
             case Page.Dorms: BuildDorms(); break;
             case Page.Alert: BuildAlert(); break;
             case Page.Widget: BuildWidget(); break;
-            default: BuildData(); break;
+            case Page.Data: BuildData(); break;
+            default: BuildAbout(); break;
         }
 
         _y += 6;
@@ -327,7 +359,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     }
 
     /// <summary>出图用：切到第几页（0 宿舍 / 1 提醒 / 2 组件 / 3 数据）。</summary>
-    internal void DevShowPage(int index) => ShowPage((Page)Math.Clamp(index, 0, 3));
+    internal void DevShowPage(int index) => ShowPage((Page)Math.Clamp(index, 0, 4));
 
     private void LayoutBottomBar()
     {
@@ -750,6 +782,238 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         _y += 36;
     }
 
+    // ---------- 关于 ----------
+
+    private void BuildAbout()
+    {
+        Section("应用信息");
+
+        var appName = new UiLabel { Text = "宿舍电费助手（BillSystem）", Font = Theme.FontBold, ForeColor = Theme.Text };
+        appName.SetBounds(LabelX, _y, 260, 24);
+        Put(appName);
+
+        var ver = new UiLabel
+        {
+            Text = $"当前版本 {AppVersion.Current}",
+            Font = Theme.FontBold,
+            ForeColor = Theme.Accent,
+            TextAlign = ContentAlignment.MiddleRight,
+        };
+        ver.SetBounds(RightX - 160, _y, 160, 24);
+        Put(ver);
+        _y += 30;
+
+        string installDir = InstallLocator.CurrentAppDir();
+        var dirCap = new UiLabel { Text = "安装目录", ForeColor = Theme.TextSub };
+        dirCap.SetBounds(LabelX, _y, 76, 26);
+        Put(dirCap);
+
+        var dirVal = new UiLabel
+        {
+            Text = installDir,
+            Font = Theme.FontSmall,
+            ForeColor = Theme.TextSub,
+            PathEllipsis = true,
+        };
+        dirVal.SetBounds(LabelX + 82, _y, RightX - 76 - 10 - (LabelX + 82), 26);
+        Put(dirVal);
+
+        var openDir = new UiButton("打开") { Radius = 6f };
+        openDir.SetBounds(RightX - 76, _y - 3, 76, 32);
+        openDir.Click += (_, _) => OpenFolder(installDir);
+        Put(openDir);
+        _y += 36;
+
+        var repoCap = new UiLabel { Text = "项目主页", ForeColor = Theme.TextSub };
+        repoCap.SetBounds(LabelX, _y, 76, 26);
+        Put(repoCap);
+
+        var repoVal = new UiLabel
+        {
+            Text = "github.com/codeBennyLaw/BillSystem",
+            Font = Theme.FontSmall,
+            ForeColor = Theme.TextDim,
+        };
+        repoVal.SetBounds(LabelX + 82, _y, RightX - 76 - 10 - (LabelX + 82), 26);
+        Put(repoVal);
+
+        var openRepo = new UiButton("访问") { Radius = 6f };
+        openRepo.SetBounds(RightX - 76, _y - 3, 76, 32);
+        openRepo.Click += (_, _) => UpdateService.OpenUrl(InstallLocator.RepoUrl);
+        Put(openRepo);
+        _y += 36;
+
+        Section("版本更新");
+
+        _btnCheckUpdate.SetBounds(LabelX, _y - 2, 114, 32);
+        Put(_btnCheckUpdate);
+
+        _btnCancelUpdate.SetBounds(_btnCheckUpdate.Right + 8, _y - 2, 86, 32);
+        Put(_btnCancelUpdate);
+
+        _btnOpenRelease.SetBounds(RightX - 76, _y - 2, 76, 32);
+        Put(_btnOpenRelease);
+        _y += 38;
+
+        _updateStatus.SetBounds(LabelX, _y, RightX - LabelX, 22);
+        Put(_updateStatus);
+        _y += 24;
+
+        _updateProgress.SetBounds(LabelX, _y, RightX - LabelX, 14);
+        Put(_updateProgress);
+        _y += 18;
+
+        _updateNotes.TextAlign = ContentAlignment.TopLeft;
+        _updateNotes.SetBounds(LabelX, _y, RightX - LabelX, 34);
+        Put(_updateNotes);
+        _y += 36;
+    }
+
+    private static void OpenFolder(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir))
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{dir}\"")
+                {
+                    UseShellExecute = true,
+                });
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task CheckAndUpdateAsync()
+    {
+        if (_updating) return;
+        _updating = true;
+        _updateCts?.Dispose();
+        _updateCts = new CancellationTokenSource();
+        CancellationToken ct = _updateCts.Token;
+
+        _btnCheckUpdate.Enabled = false;
+        _btnCheckUpdate.Text = "检查中…";
+        _btnCancelUpdate.Visible = true;
+        _updateProgress.BarColor = Theme.Accent;
+        _updateProgress.Visible = true;
+        _updateProgress.Indeterminate = true;
+        _updateStatus.Say("正在连接 GitHub 检查最新版本…", Theme.Accent);
+
+        try
+        {
+            ReleaseInfo release = await _updater.CheckLatestAsync(ct);
+            if (IsDisposed) return;
+
+            _latestReleaseUrl = release.HtmlUrl;
+
+            if (!release.HasUpdate)
+            {
+                _updateProgress.Indeterminate = false;
+                _updateProgress.Visible = false;
+                _updateStatus.Say($"已是最新版本（当前 {AppVersion.Current}，线上最新 {release.Version}）", Theme.Good);
+                _updateNotes.Say("自动下载最新 .exe 安装包并原地升级，完整保留历史电量与配置。", Theme.TextDim);
+                return;
+            }
+
+            string summary = SummarizeNotes(release.Body);
+            _updateNotes.Say(summary.Length > 0 ? $"新版本 {release.Version} 说明：{summary}" : $"发现新版本 {release.Version}", Theme.TextSub);
+
+            if (release.InstallerAsset is null)
+            {
+                _updateProgress.Indeterminate = false;
+                _updateProgress.Visible = false;
+                _updateStatus.Say($"发现新版本 {release.Version}，但暂未提供 .exe 安装包，请点“发布页”查看", Theme.Warn);
+                return;
+            }
+
+            _btnCheckUpdate.Text = "下载中…";
+            _updateProgress.Indeterminate = false;
+            _updateProgress.SetInstant(0);
+            _updateStatus.Say($"发现新版本 {release.Version}，正在下载 {release.InstallerAsset.Name}…", Theme.Accent);
+
+            var progress = new Progress<DownloadProgress>(p =>
+            {
+                if (IsDisposed) return;
+                if (p.Fraction is { } f)
+                {
+                    _updateProgress.Value = f;
+                    _updateStatus.Say(
+                        $"正在下载 {release.Version} · {f * 100:0}%（{FormatBytes(p.BytesReceived)} / {FormatBytes(p.TotalBytes!.Value)}，{FormatSpeed(p.BytesPerSecond)}）",
+                        Theme.Accent);
+                }
+                else
+                {
+                    _updateProgress.Indeterminate = true;
+                    _updateStatus.Say(
+                        $"正在下载 {release.Version} · 已接收 {FormatBytes(p.BytesReceived)}（{FormatSpeed(p.BytesPerSecond)}）",
+                        Theme.Accent);
+                }
+            });
+
+            string installerPath = await _updater.DownloadInstallerAsync(release, progress, ct);
+            if (IsDisposed) return;
+
+            _updateProgress.Indeterminate = false;
+            _updateProgress.Value = 1.0;
+            _updateProgress.BarColor = Theme.Good;
+            _updateStatus.Say("下载完成并校验通过，正在启动安装程序…", Theme.Good);
+
+            UpdateService.LaunchInstallerForUpdate(installerPath, InstallLocator.CurrentAppDir());
+            UpdateInstallLaunched?.Invoke();
+            Close();
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsDisposed) return;
+            _updateProgress.Indeterminate = false;
+            _updateProgress.Visible = false;
+            _updateStatus.Say("已取消检查或下载", Theme.Warn);
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed) return;
+            _updateProgress.Indeterminate = false;
+            _updateProgress.Visible = false;
+            _updateStatus.Say(Fmt.Clip(ex.Message, 54), Theme.Bad);
+        }
+        finally
+        {
+            _updating = false;
+            if (!IsDisposed)
+            {
+                _btnCheckUpdate.Enabled = true;
+                _btnCheckUpdate.Text = "检查更新";
+                _btnCancelUpdate.Visible = false;
+            }
+        }
+    }
+
+    private static string SummarizeNotes(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return "";
+        string single = string.Join(" ", body
+            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim().TrimStart('#', '-', '*', ' '))
+            .Where(l => l.Length > 0 && !l.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            .Take(3));
+        return Fmt.Clip(single, 110);
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes >= 1024 * 1024) return $"{bytes / (1024.0 * 1024.0):0.1} MB";
+        if (bytes >= 1024) return $"{bytes / 1024.0:0.0} KB";
+        return $"{bytes} B";
+    }
+
+    private static string FormatSpeed(double bps)
+    {
+        if (bps >= 1024 * 1024) return $"{bps / (1024.0 * 1024.0):0.1} MB/s";
+        if (bps >= 1024) return $"{bps / 1024.0:0} KB/s";
+        return $"{bps:0} B/s";
+    }
+
     // ---------- 排版零件 ----------
 
     private void Section(string title)
@@ -875,7 +1139,13 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _backdrop?.Dispose();
+        if (disposing)
+        {
+            try { _updateCts?.Cancel(); } catch { }
+            _updateCts?.Dispose();
+            _updater.Dispose();
+            _backdrop?.Dispose();
+        }
         base.Dispose(disposing);
     }
 

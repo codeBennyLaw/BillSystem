@@ -358,6 +358,7 @@ internal sealed class TrayContext : ApplicationContext
             SyncSessions();
         };
 
+        dlg.UpdateInstallLaunched += ExitApp;
         dlg.ShowDialog(_main.Visible ? _main : null);
     }
 
