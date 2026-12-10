@@ -43,7 +43,6 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
     private Bitmap? _backdrop;
     private CancellationTokenSource? _cts;
     private bool _busy;
-    private bool _done;
 
     public InstallerForm(InstallerArgs args)
     {
@@ -300,7 +299,6 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
     private async Task StartInstallAsync()
     {
         if (_busy) return;
-        if (_done) { Close(); return; }
 
         string dir = (_txtDir.Text ?? "").Trim();
         if (dir.Length == 0)
@@ -346,22 +344,8 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
         try
         {
             await InstallerEngine.InstallAsync(options, reporter, _cts.Token);
-            _done = true;
             _busy = false;
-            _progress.BarColor = Theme.Good;
-            _progress.Value = 1.0;
-            _status.Say("安装已完成！", Theme.Good);
-
-            if (_args.UpdateMode)
-            {
-                await Task.Delay(500);
-                Close();
-                return;
-            }
-
-            _btnInstall.Text = "完成";
-            _btnInstall.Enabled = true;
-            _btnClose.Visible = false;
+            Close();
         }
         catch (OperationCanceledException)
         {
