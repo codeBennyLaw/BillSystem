@@ -18,6 +18,8 @@ internal sealed class MainForm : Form
 
     private readonly UiButton _btnRecharge = new("充值", BtnKind.Primary);
     private readonly UiButton _btnSettings = new("设置");
+    private readonly UiButton _btnRefresh = new("刷新");
+    private readonly UiButton _btnLatest = new("回到最新") { Radius = 11f, Visible = false };
     private readonly Segment _segG = new();
 
     /// <summary>鼠标停在卡片上时贴出来的那张"折成多少钱"。</summary>
@@ -51,6 +53,7 @@ internal sealed class MainForm : Form
 
     public event Action? RechargeRequested;
     public event Action? SettingsRequested;
+    public event Action? RefreshRequested;
 
     /// <summary>切换器上点了另一间宿舍。</summary>
     public event Action<DormSession>? DormSwitched;
@@ -100,7 +103,7 @@ internal sealed class MainForm : Form
     /// </summary>
     private void TabOrder()
     {
-        Control[] order = { _segDorm, _btnRecharge, _btnSettings, _segG };
+        Control[] order = { _segDorm, _btnRefresh, _btnSettings, _btnRecharge, _segG, _btnLatest };
         for (int i = 0; i < order.Length; i++)
         {
             order[i].TabStop = true;
@@ -146,10 +149,12 @@ internal sealed class MainForm : Form
         };
         Controls.Add(_segG);
 
+        _btnRefresh.Click += (_, _) => RefreshRequested?.Invoke();
         _btnRecharge.Click += (_, _) => RechargeRequested?.Invoke();
         _btnSettings.Click += (_, _) => SettingsRequested?.Invoke();
+        _btnLatest.Click += (_, _) => _chart.ScrollToEnd();
 
-        foreach (UiButton b in new[] { _btnSettings, _btnRecharge })
+        foreach (UiButton b in new[] { _btnRefresh, _btnSettings, _btnRecharge, _btnLatest })
             Controls.Add(b);
 
         foreach (StatCard c in Cards)
@@ -159,6 +164,7 @@ internal sealed class MainForm : Form
         }
 
         _chart.Granularity = _cfg.Granularity;
+        _chart.PinnedChanged += pinned => _btnLatest.Visible = !pinned;
         Controls.Add(_chart);
 
         Controls.Add(_tip);
@@ -217,16 +223,18 @@ internal sealed class MainForm : Form
 
         _btnRecharge.SetBounds(right - 92, 20, 92, 34);
         _btnSettings.SetBounds(_btnRecharge.Left - 10 - 80, 20, 80, 34);
+        _btnRefresh.SetBounds(_btnSettings.Left - 10 - 76, 20, 76, 34);
 
-        _title.SetBounds(Pad, 16, 420, 28);
-        _status.SetBounds(Pad + 570, 24, Math.Max(60, _btnSettings.Left - Pad - 582), 26);
+        _title.SetBounds(Pad, 16, 380, 28);
+        int statusLeft = Math.Max(Pad + 220, _btnRefresh.Left - 240);
+        _status.SetBounds(statusLeft, 24, Math.Max(60, _btnRefresh.Left - 12 - statusLeft), 26);
 
         // 标题底下这一行：两间以上摆切换器，只有一间（或一间都没有）就写一行字
         if (_manyDorms)
         {
             // 间数多了得掐住宽度，别顶到按钮上
             _segDorm.FitWidth(76);
-            _segDorm.SetBounds(Pad, 42, Math.Min(_segDorm.Width, Math.Max(80, _btnSettings.Left - 12 - Pad)), 32);
+            _segDorm.SetBounds(Pad, 42, Math.Min(_segDorm.Width, Math.Max(80, _btnRefresh.Left - 12 - Pad)), 32);
         }
         else
         {
@@ -243,6 +251,7 @@ internal sealed class MainForm : Form
         int rowB = cardsY + cardH + 16;
         _segG.AutoWidth(58);
         _segG.SetBounds(Pad, rowB, _segG.Width, 34);
+        _btnLatest.SetBounds(right - 88, rowB + 1, 88, 32);
 
         int chartTop = rowB + 34 + 14;
         _chart.SetBounds(Pad, chartTop, Math.Max(100, w - Pad * 2),
@@ -277,6 +286,7 @@ internal sealed class MainForm : Form
 
         _status0 = s?.Poll.Status ?? new PollStatus();
         _btnRecharge.Enabled = s is not null;
+        _btnRefresh.Enabled = s is not null && !_status0.Busy;
         _room.Text = s?.Dorm.Label ?? "还没有添加宿舍：到设置里加一间";
 
         _tip.HideTip();
@@ -337,6 +347,8 @@ internal sealed class MainForm : Form
     private void ApplyStatusText()
     {
         PollStatus st = _status0;
+        _btnRefresh.Enabled = _cur is not null && !st.Busy;
+        _btnRefresh.Text = st.Busy ? "刷新中" : "刷新";
         _status.Say(
             st.Busy ? "正在查询…"
                 : st.Error is not null ? $"更新失败：{Fmt.Clip(st.Error, 34)}"
@@ -427,6 +439,33 @@ internal sealed class MainForm : Form
         if (keyData == Keys.Escape)
         {
             Hide();
+            return true;
+        }
+        if (keyData is Keys.F5 or (Keys.Control | Keys.R))
+        {
+            if (_cur is not null && !_status0.Busy) RefreshRequested?.Invoke();
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Oemcomma))
+        {
+            SettingsRequested?.Invoke();
+            return true;
+        }
+        Granularity? pick = keyData switch
+        {
+            Keys.D1 or Keys.NumPad1 => Granularity.Hour,
+            Keys.D2 or Keys.NumPad2 => Granularity.Day,
+            Keys.D3 or Keys.NumPad3 => Granularity.Month,
+            Keys.D4 or Keys.NumPad4 => Granularity.Year,
+            _ => null,
+        };
+        if (pick is { } g && g != _cfg.Granularity)
+        {
+            _cfg.Granularity = g;
+            _cfg.Save();
+            _segG.Select(g);
+            _chart.ScrollToEnd();
+            RefreshData();
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);

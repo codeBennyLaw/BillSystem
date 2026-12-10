@@ -6,7 +6,7 @@ using BillSystem.Shared;
 namespace BillSystem.UI;
 
 /// <summary>
-/// 设置窗口，分四页：宿舍 / 提醒 / 组件 / 数据。所有改动先记在一份配置副本上，
+/// 设置窗口，分五页：宿舍 / 提醒 / 组件 / 数据 / 关于。所有改动先记在一份配置副本上，
 /// 点"保存"才写回真正的配置并立刻生效——窗口留在原来那一页上，接着改接着存。
 ///
 /// 提醒页上只有发件邮箱是几间共用的，<b>什么时候提醒、怎么提醒都是按间配的</b>。
@@ -205,8 +205,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
                      ("组件", Page.Widget), ("数据", Page.Data), ("关于", Page.About),
                  })
             _tabs.Add(text, p);
-        _tabs.AutoWidth(84);
-        _tabs.SetBounds(CardX + 2, 14, _tabs.Width, 32);
+        _tabs.SetBounds(CardX, 14, CardR - CardX, 34);
         _tabs.SelectionChanged += tag => ShowPage((Page)tag);
         Controls.Add(_tabs);
 
@@ -358,7 +357,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         Controls.Add(c);
     }
 
-    /// <summary>出图用：切到第几页（0 宿舍 / 1 提醒 / 2 组件 / 3 数据）。</summary>
+    /// <summary>出图用：切到第几页（0 宿舍 / 1 提醒 / 2 组件 / 3 数据 / 4 关于）。</summary>
     internal void DevShowPage(int index) => ShowPage((Page)Math.Clamp(index, 0, 4));
 
     private void LayoutBottomBar()
@@ -855,18 +854,18 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         Put(_btnOpenRelease);
         _y += 38;
 
-        _updateStatus.SetBounds(LabelX, _y, RightX - LabelX, 22);
+        _updateStatus.SetBounds(LabelX, _y, RightX - LabelX, 20);
         Put(_updateStatus);
-        _y += 24;
-
-        _updateProgress.SetBounds(LabelX, _y, RightX - LabelX, 14);
-        Put(_updateProgress);
-        _y += 18;
+        _y += 22;
 
         _updateNotes.TextAlign = ContentAlignment.TopLeft;
-        _updateNotes.SetBounds(LabelX, _y, RightX - LabelX, 34);
+        _updateNotes.SetBounds(LabelX, _y, RightX - LabelX, 22);
         Put(_updateNotes);
-        _y += 36;
+        _y += 24;
+
+        _updateProgress.SetBounds(LabelX, _y, RightX - LabelX, 12);
+        Put(_updateProgress);
+        _y += 14;
     }
 
     private static void OpenFolder(string dir)

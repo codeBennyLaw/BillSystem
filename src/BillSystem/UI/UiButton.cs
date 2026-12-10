@@ -1,4 +1,4 @@
-﻿using System.Drawing.Drawing2D;
+using System.Drawing.Drawing2D;
 
 namespace BillSystem.UI;
 
@@ -61,7 +61,15 @@ internal sealed class UiButton : Control
     /// <summary>圆角半径。实际画的时候不会超过高度的一半（那就是个胶囊）。</summary>
     public float Radius { get; set; } = 11f;
 
+    private PointF? _mouse;
+
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hoverA.To(1); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        _mouse = e.Location;
+        if (Enabled && _hoverA.Value > 0.01) Invalidate();
+    }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hoverA.To(0); _downA.To(0); }
     protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); _downA.To(1); }
     protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _downA.To(0); }
@@ -154,13 +162,15 @@ internal sealed class UiButton : Control
         else if (Kind == BtnKind.Ghost)
         {
             Theme.Glass(g, box, rad, lift, Enabled ? 1f : 0.75f, Enabled,
-                hv > 0.01f ? Theme.Accent : null, Enabled ? 1f : 0.6f);
+                hv > 0.01f ? Theme.Accent : null, Enabled ? 1f : 0.6f,
+                Enabled && hv > 0.01f ? _mouse : null);
             fore = Enabled ? Theme.Text : Theme.TextDim;
         }
         else
         {
             // 纯文字那种平时什么都不画，鼠标过来才浮起一小块玻璃
-            Theme.Glass(g, box, rad, lift, 0.85f, false, null, Math.Max(hv, dn));
+            Theme.Glass(g, box, rad, lift, 0.85f, false, null, Math.Max(hv, dn),
+                Enabled && hv > 0.01f ? _mouse : null);
             fore = !Enabled ? Theme.TextDim : Theme.Mix(Theme.TextSub, Theme.Text, hv);
         }
 

@@ -17,6 +17,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly InstanceBridge _bridge = new();
     private readonly NotifyIcon _tray = new();
     private readonly ContextMenuStrip _menu = new();
+    private readonly ToolStripMenuItem _menuRefresh = new("立即刷新");
     private readonly ToolStripMenuItem _menuRecharge = new("充值…");
     private readonly ToolStripMenuItem _widgetToggle = new("显示任务栏组件") { CheckOnClick = true };
     private readonly MainForm _main;
@@ -53,6 +54,7 @@ internal sealed class TrayContext : ApplicationContext
         _tray.BalloonTipClicked += (_, _) => ShowMain();
         SetTrayIcon(Theme.Accent);
 
+        _main.RefreshRequested += RefreshNow;
         _main.RechargeRequested += OpenRecharge;
         _main.SettingsRequested += OpenSettings;
         _main.DormSwitched += SelectDorm;
@@ -148,6 +150,7 @@ internal sealed class TrayContext : ApplicationContext
     /// <summary>把正看着那一间眼下的状态铺到组件、托盘图标和提示上。</summary>
     private void RefreshCurrent()
     {
+        _menuRefresh.Enabled = _cur is not null;
         _menuRecharge.Enabled = _cur is not null;
         ApplyWidgetVisibility();
 
@@ -169,6 +172,8 @@ internal sealed class TrayContext : ApplicationContext
         _menu.Font = Theme.FontBase;
 
         _menu.Items.Add("打开主界面", null, (_, _) => ShowMain());
+        _menuRefresh.Click += (_, _) => RefreshNow();
+        _menu.Items.Add(_menuRefresh);
         _menuRecharge.Click += (_, _) => OpenRecharge();
         _menu.Items.Add(_menuRecharge);
         _menu.Items.Add(new ToolStripSeparator());
@@ -200,6 +205,13 @@ internal sealed class TrayContext : ApplicationContext
     {
         if (_main.Visible && _main.WindowState != FormWindowState.Minimized) _main.Hide();
         else ShowMain();
+    }
+
+    private void RefreshNow()
+    {
+        if (_cur is null) return;
+        _cur.Poll.Wake();
+        _ = SyncRechargesAsync(_cur);
     }
 
     private void ShowMain()

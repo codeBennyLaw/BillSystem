@@ -44,11 +44,20 @@ internal sealed class StatCard : Control
     /// <summary>鼠标进 / 出。主窗口靠它决定要不要贴那张"折成多少钱"的小窗。</summary>
     public event Action<StatCard, bool>? Hovered;
 
+    private PointF? _mouse;
+
     protected override void OnMouseEnter(EventArgs e)
     {
         base.OnMouseEnter(e);
         _hoverA.To(1);
         Hovered?.Invoke(this, true);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        _mouse = e.Location;
+        if (_hoverA.Value > 0.01) Invalidate();
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -137,7 +146,7 @@ internal sealed class StatCard : Control
         RectangleF box = Theme.Inner(this);
         box.Y += dy;
         Theme.Glass(g, box, 16f, 0.12f + 0.88f * hv, 1f, true,
-            hv > 0.01f ? Painted : null, en);
+            hv > 0.01f ? Painted : null, en, hv > 0.01f ? _mouse : null);
 
         // 左上角一个小色点，跟数字同色，扫一眼就知道哪张卡在报警
         if (hv > 0.01f)

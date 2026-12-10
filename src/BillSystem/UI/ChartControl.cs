@@ -20,6 +20,19 @@ internal sealed class ChartControl : Control, IWheelScroll
     private int _span = 30;      // 一屏放多少个桶
     private bool _pinned = true; // 贴着最右边：有新数据就跟着走
 
+    /// <summary>是否正停在最新时段；拖回历史时会变为 false。</summary>
+    public bool IsPinned => _pinned;
+
+    /// <summary>贴边状态变化时通知外部（例如显示/隐藏“回到最新”按钮）。</summary>
+    public event Action<bool>? PinnedChanged;
+
+    private void SetPinned(bool value)
+    {
+        if (_pinned == value) return;
+        _pinned = value;
+        PinnedChanged?.Invoke(value);
+    }
+
     private bool _pressing, _dragging;
     private int _dragX;
     private double _dragFrom;
@@ -109,6 +122,7 @@ internal sealed class ChartControl : Control, IWheelScroll
     {
         if (_pinned) _scroll = MaxScroll;
         _scroll = Math.Clamp(_scroll, 0, MaxScroll);
+        SetPinned(_scroll >= MaxScroll - 1e-6);
         if (instant) _scrollA.Set(_scroll); else _scrollA.To(_scroll);
     }
 
@@ -118,13 +132,13 @@ internal sealed class ChartControl : Control, IWheelScroll
         if (MaxScroll <= 0) return;
         double step = Math.Max(1, _span / 6.0);
         _scroll = Math.Clamp(_scroll - delta / 120.0 * step, 0, MaxScroll);
-        _pinned = _scroll >= MaxScroll - 1e-6;
+        SetPinned(_scroll >= MaxScroll - 1e-6);
         _scrollA.To(_scroll);
     }
 
     public void ScrollToEnd()
     {
-        _pinned = true;
+        SetPinned(true);
         ClampScroll(false);
     }
 
@@ -166,7 +180,7 @@ internal sealed class ChartControl : Control, IWheelScroll
             Cursor = Cursors.SizeWE;
             double slot = Math.Max(1.0, (double)Plot.Width / _span);
             _scroll = Math.Clamp(_dragFrom - (e.X - _dragX) / slot, 0, MaxScroll);
-            _pinned = _scroll >= MaxScroll - 1e-6;
+            SetPinned(_scroll >= MaxScroll - 1e-6);
             _scrollA.Set(_scroll);
             if (_hover != -1) _hover = -1;
             Invalidate();
