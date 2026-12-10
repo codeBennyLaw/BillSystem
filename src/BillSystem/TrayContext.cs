@@ -1,5 +1,6 @@
 using BillSystem.Models;
 using BillSystem.Services;
+using BillSystem.Shared;
 using BillSystem.UI;
 
 namespace BillSystem;
@@ -34,6 +35,7 @@ internal sealed class TrayContext : ApplicationContext
     public TrayContext(bool silent)
     {
         _cfg = AppConfig.Load();
+        InstallLocator.RecordLastRunDir();
 
         _main = new MainForm(_cfg);
         _ = _main.Handle; // 先建句柄，保证 SynchronizationContext 已就绪

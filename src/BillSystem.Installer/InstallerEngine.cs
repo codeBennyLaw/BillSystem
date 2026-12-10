@@ -70,6 +70,9 @@ internal static class InstallerEngine
         if (!File.Exists(exePath))
             throw new InvalidOperationException("安装包未包含 BillSystem.exe，请重新下载完整安装包。");
 
+        // 单文件版升级覆盖旧版多文件目录时，清理旧版残留的程序元文件（绝不触碰 data 目录）
+        CleanLegacySidecarFiles(targetDir, opts.PayloadDir);
+
         progress?.Report(new InstallProgress(0.88, "正在注册快捷方式与卸载信息…"));
         if (opts.CreateStartMenuShortcut)
             ShortcutHelper.TryCreate(ShortcutHelper.StartMenuShortcutPath, exePath, targetDir, "宿舍电费助手", exePath);
@@ -290,6 +293,29 @@ internal static class InstallerEngine
         }
 
         return totalBytes;
+    }
+
+    private static void CleanLegacySidecarFiles(string targetDir, string? payloadDir)
+    {
+        // 如果 payloadDir 模式里本身带了 BillSystem.dll（框架依赖调试包），就不清理
+        if (!string.IsNullOrWhiteSpace(payloadDir)
+            && File.Exists(Path.Combine(payloadDir, "BillSystem.dll")))
+            return;
+
+        string[] legacyFiles =
+        {
+            "BillSystem.dll",
+            "BillSystem.deps.json",
+            "BillSystem.runtimeconfig.json",
+            "BillSystem.pdb",
+        };
+
+        foreach (string name in legacyFiles)
+        {
+            string p = Path.Combine(targetDir, name);
+            if (!File.Exists(p)) continue;
+            try { File.Delete(p); } catch { }
+        }
     }
 
     private static void WriteWithRetry(string path, Action write)

@@ -27,6 +27,7 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
     private readonly UiText _txtDir = new() { Placeholder = "选择安装目录" };
     private readonly UiButton _btnBrowse = new("浏览…") { Radius = 7f };
     private readonly UiToggle _tglMigrate = new("迁移旧目录的历史电量与配置到新位置");
+    private readonly UiLabel _dirHint = new() { Font = Theme.FontSmall, ForeColor = Theme.TextDim };
 
     private readonly UiToggle _tglDesktop = new("创建桌面快捷方式");
     private readonly UiToggle _tglStartMenu = new("创建开始菜单快捷方式");
@@ -190,6 +191,9 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
         _tglMigrate.SetBounds(Pad + 14, 182, W - Pad * 2 - 28, 28);
         Controls.Add(_tglMigrate);
 
+        _dirHint.SetBounds(Pad + 14, 184, W - Pad * 2 - 28, 22);
+        Controls.Add(_dirHint);
+
         // 卡片 2：安装选项
         var optCard = new RectangleF(Pad, 232, W - Pad * 2, 148);
         _cards.Add(optCard);
@@ -252,11 +256,16 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
                            && current.Length > 0
                            && !InstallLocator.PathsEqual(current, _detected.Directory);
         _tglMigrate.Visible = showMigrate;
+        _dirHint.Visible = !showMigrate;
 
-        if (_detected is not null && InstallLocator.PathsEqual(current, _detected.Directory))
-            _btnInstall.Text = "立即升级";
-        else
-            _btnInstall.Text = "立即安装";
+        bool inPlace = _detected is not null && InstallLocator.PathsEqual(current, _detected.Directory);
+        _btnInstall.Text = inPlace ? "立即升级" : "立即安装";
+        if (!showMigrate)
+        {
+            _dirHint.Text = inPlace
+                ? "原地覆盖程序文件，现有 data 目录中的历史电量与配置保持不变"
+                : "历史电量与配置将保存在安装目录下的 data 文件夹中";
+        }
     }
 
     private void BrowseDirectory()
@@ -302,6 +311,7 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
 
         _busy = true;
         SetInputsEnabled(false);
+        _progress.BarColor = Theme.Accent;
         _progress.Visible = true;
         _progress.SetInstant(0.05);
         _status.Say("正在准备安装…", Theme.Accent);
@@ -338,6 +348,7 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
             await InstallerEngine.InstallAsync(options, reporter, _cts.Token);
             _done = true;
             _busy = false;
+            _progress.BarColor = Theme.Good;
             _progress.Value = 1.0;
             _status.Say("安装已完成！", Theme.Good);
 
@@ -398,6 +409,21 @@ internal sealed class InstallerForm : Form, Theme.IBackdropHost
             return;
         }
         Close();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.Escape && !_busy)
+        {
+            Close();
+            return true;
+        }
+        if (keyData == Keys.Enter && !_busy && ActiveControl is not UiText)
+        {
+            _ = StartInstallAsync();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)

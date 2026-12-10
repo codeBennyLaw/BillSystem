@@ -13,7 +13,8 @@ if exist "src\BillSystem.Installer\payload.zip" del /f /q "src\BillSystem.Instal
 
 echo [1/3] 正在发布主程序 BillSystem %APP_VER%...
 dotnet publish src\BillSystem\BillSystem.csproj -c Release -r win-x64 ^
-    --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none ^
+    --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true ^
+    -p:EnableCompressionInSingleFile=true -p:DebugType=none ^
     -o publish\payload
 if %ERRORLEVEL% neq 0 goto :fail
 
@@ -23,7 +24,8 @@ if %ERRORLEVEL% neq 0 goto :fail
 
 echo [3/3] 正在生成单文件安装程序 BillSystem-Setup-%APP_VER%.exe...
 dotnet publish src\BillSystem.Installer\BillSystem.Installer.csproj -c Release -r win-x64 ^
-    --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none ^
+    --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true ^
+    -p:EnableCompressionInSingleFile=true -p:DebugType=none ^
     -o publish\setup-out
 if %ERRORLEVEL% neq 0 goto :fail
 
@@ -31,6 +33,7 @@ if not exist "publish" mkdir "publish"
 move /y "publish\setup-out\BillSystem-Setup.exe" "publish\BillSystem-Setup-%APP_VER%.exe" >nul
 if exist "src\BillSystem.Installer\payload.zip" del /f /q "src\BillSystem.Installer\payload.zip"
 if exist "publish\setup-out" rd /s /q "publish\setup-out"
+if exist "publish\payload" rd /s /q "publish\payload"
 
 echo.
 echo 打包完成：%~dp0publish\BillSystem-Setup-%APP_VER%.exe

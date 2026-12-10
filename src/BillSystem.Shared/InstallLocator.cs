@@ -32,6 +32,9 @@ internal static class InstallLocator
         if (TryAccept(ReadRegString(Registry.CurrentUser, AppRegistryPath, "InstallDir"), "安装记录") is { } regHit)
             return regHit;
 
+        if (TryAccept(ReadRegString(Registry.CurrentUser, AppRegistryPath, "LastRunDir"), "最近运行目录") is { } lastHit)
+            return lastHit;
+
         if (TryAccept(ReadRegString(Registry.CurrentUser, UninstallRegistryPath, "InstallLocation"), "卸载项记录") is { } uninstHit)
             return uninstHit;
 
@@ -213,9 +216,29 @@ internal static class InstallLocator
         return null;
     }
 
+    /// <summary>主程序正常启动时记录当前目录，便于后续升级包直接识别便携或自定义位置。</summary>
+    public static void RecordLastRunDir()
+    {
+        try
+        {
+            string dir = CurrentAppDir();
+            if (dir.Contains(@"\bin\", StringComparison.OrdinalIgnoreCase)
+                || dir.Contains(@"\obj\", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            using RegistryKey appKey = Registry.CurrentUser.CreateSubKey(AppRegistryPath);
+            appKey.SetValue("LastRunDir", dir);
+        }
+        catch
+        {
+        }
+    }
+
     private static IEnumerable<string> CommonCandidateDirs()
     {
         yield return DefaultInstallDir;
+        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (!string.IsNullOrWhiteSpace(desktop)) yield return Path.Combine(desktop, "BillSystem");
         string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         if (!string.IsNullOrWhiteSpace(pf)) yield return Path.Combine(pf, "BillSystem");
         string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
