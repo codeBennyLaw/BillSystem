@@ -340,6 +340,7 @@ internal static class SelfTest
         CheckMail(Check, UsageAggregator.Summarize(readings, t0.AddHours(30)));
 
         QrSelfTest.Run(Check);
+        CheckVersion(Check);
 
         log.AppendLine();
         log.AppendLine(failed == 0 ? "全部通过" : $"{failed} 项失败");
@@ -353,6 +354,18 @@ internal static class SelfTest
     /// 仓库的整点语义：同一个整点写第二次是覆盖（值变了才返回 true，半点那一次走的就是这条路），
     /// 老数据没有 SlotTime 时按采集时间折算成整点补上。用一对假房号，跑完删文件。
     /// </summary>
+    private static void CheckVersion(Action<string, bool, string> check)
+    {
+        check("当前版本号为 2.0.0", AppVersion.Current == "2.0.0", AppVersion.Current);
+        check("标准三段版本解析", AppVersion.TryParse("2.0.0", out SemVer v200) && v200.Normalized == "2.0.0", v200.Normalized);
+        check("兼容旧版 vx.y 标签", AppVersion.TryParse("v1.2", out SemVer v12) && v12.Normalized == "1.2.0", v12.Normalized);
+        check("2.0.0 高于旧版 v1.2", AppVersion.IsNewer("2.0.0", "v1.2"), "");
+        check("2.0.1 高于 2.0.0", AppVersion.IsNewer("2.0.1", "2.0.0"), "");
+        check("2.0.0 不低于 2.0.0", !AppVersion.IsNewer("2.0.0", "2.0.0"), "");
+        check("正式版高于同号预发布版", AppVersion.IsNewer("2.0.0", "2.0.0-rc.1") && !AppVersion.IsNewer("2.0.0-rc.1", "2.0.0"), "");
+        check("非法版本字符串返回 false", !AppVersion.TryParse("abc", out _), "");
+    }
+
     private static void CheckStore(Action<string, bool, string> check)
     {
         string path = Path.Combine(AppConfig.DataDir, "readings-B997-R9997.jsonl");
