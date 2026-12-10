@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
@@ -24,5 +23,7 @@
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <DebugType>embedded</DebugType>
   </PropertyGroup>
-
+  <ItemGroup>
+    <Compile Include="..\BillSystem.Shared\*.cs" LinkBase="Shared" />
+  </ItemGroup>
 </Project>
