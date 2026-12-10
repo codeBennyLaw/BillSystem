@@ -1,11 +1,12 @@
 @echo off
+chcp 65001 >nul
 rem 打包正式发布版：先发布自带 .NET 8 运行时的主程序，再打成单个可执行安装程序（exe）。
 rem 最终产物：publish\BillSystem-Setup-<版本>.exe，可直接上传到 GitHub Release 供用户下载或应用内自动更新。
 setlocal
 pushd "%~dp0"
 
 set "APP_VER=2.0.0"
-for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "([xml](Get-Content 'src\BillSystem\BillSystem.csproj')).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1"`) do set "APP_VER=%%v"
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "([xml](Get-Content 'src\BillSystem\BillSystem.csproj')).SelectSingleNode('//Version').InnerText.Trim()"`) do set "APP_VER=%%v"
 
 if exist "publish\payload" rd /s /q "publish\payload"
 if exist "publish\setup-out" rd /s /q "publish\setup-out"
