@@ -20,7 +20,7 @@ internal sealed class PageSwap : Control
         Enabled = false;   // 只是块盖着的图，鼠标不该被它接住
         _from = from;
         _to = to;
-        _fade = new Anim(this, 0, 180, v =>
+        _fade = new Anim(this, 0, 130, v =>
         {
             // 自己在动画回调里摘自己不安全，排到下一轮消息里去
             if (v >= 1 - 1e-9) Parent?.BeginInvoke(Done);
@@ -46,6 +46,18 @@ internal sealed class PageSwap : Control
 
     /// <summary>上一次还没淡完就又换页了：直接收掉，不然两张旧图叠在一起。</summary>
     public void Kill() => Done();
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WmNcHitTest = 0x0084;
+        const int HtTransparent = -1;
+        if (m.Msg == WmNcHitTest)
+        {
+            m.Result = new IntPtr(HtTransparent);
+            return;
+        }
+        base.WndProc(ref m);
+    }
 
     private void Done()
     {

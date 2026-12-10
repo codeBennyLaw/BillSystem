@@ -16,23 +16,16 @@ namespace BillSystem.UI;
 /// </summary>
 internal sealed class SettingsForm : Form, Theme.IBackdropHost
 {
-    private const int W = 560;
-    private const int CardX = 10;               // 分组卡左右各留这么点边
-    private const int CardR = W - CardX;
-    private const int LabelX = 22;
-    private const int InputX = 140;
-    private const int RightX = W - 22;          // 内容右边界，右对齐的按钮贴着它
+    private const int W = 584;
+    private const int ViewHeight = 636;
+    private const int CardX = 14;
+    private const int CardR = W - CardX - 18;   // 预留滚动条位置
+    private const int LabelX = CardX + 14;
+    private const int InputX = 148;
+    private const int RightX = CardR - 14;
     private const int TestBtnW = 104;
     private const int DelBtnW = 60;
-    private const int ContentTop = 58;          // 分页条底下从这儿开始排
-    private const int SwapTop = 50;             // 换页交接图从这儿盖起（分页条不跟着淡）
-
-    /// <summary>
-    /// 底图一次按这个高度画好。窗口高度是跟着页里的内容变的，要是底图跟着窗口尺寸走，
-    /// 每换一页都得重画一整张（几团 <see cref="PathGradientBrush"/>，还顺手把缓存挤空）。
-    /// 比最高那一页再高一截，用多少裁多少。
-    /// </summary>
-    private const int BackdropH = 760;
+    private const int ContentTop = 65;
 
     private enum Page
     {
@@ -52,6 +45,8 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     private readonly Func<string, Summary?>? _summaryOf;
 
     private readonly Segment _tabs = new() { AccessibleName = "设置分页" };
+    private readonly SettingsViewport _viewport = new();
+    private readonly PageCanvas _canvas;
     private readonly UiButton _btnSave = new("保存", BtnKind.Primary);
     private readonly UiButton _btnClose = new("关闭");
 
@@ -90,16 +85,16 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     /// </summary>
     private string _spinsKey = "";
 
-    private readonly UiToggle _tglNotify = new("弹 Windows 通知");
-    private readonly UiButton _btnNotifyTest = new("试一条通知") { Radius = 6f };
-    private readonly UiToggle _tglMail = new("发邮件");
-    private readonly UiButton _btnMailTest = new("试一封邮件") { Radius = 6f };
+    private readonly UiToggle _tglNotify = new("Windows 通知");
+    private readonly UiButton _btnNotifyTest = new("测试通知");
+    private readonly UiToggle _tglMail = new("邮件提醒");
+    private readonly UiButton _btnMailTest = new("测试邮件");
     private readonly UiLabel _mailResult = new();
     private readonly UiText _newMail = new() { MaxLength = 64, Placeholder = "收件邮箱" };
     private readonly UiButton _btnAddMail = new("添加", BtnKind.Primary) { Radius = 6f };
 
     private readonly UiToggle _tglWidget = new("在任务栏显示剩余电量");
-    private readonly UiToggle _tglExtra = new("多显示一列今日 / 日均");
+    private readonly UiToggle _tglExtra = new("显示今日用电与日均用电");
     private readonly UiSlider _widgetPosition = new()
     {
         AccessibleName = "组件位置",
@@ -115,13 +110,12 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     private readonly UiProgress _updateProgress = new() { Visible = false };
     private readonly UiLabel _updateStatus = new()
     {
-        Text = "点击“检查更新”获取 GitHub Release 最新版本",
+        Text = "有新版本时会自动下载并安装。",
         Font = Theme.FontSmall,
         ForeColor = Theme.TextSub,
     };
     private readonly UiLabel _updateNotes = new()
     {
-        Text = "自动下载最新 .exe 安装包并原地升级，完整保留历史电量与配置。",
         Font = Theme.FontSmall,
         ForeColor = Theme.TextDim,
         Wrap = true,
@@ -148,7 +142,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     /// <summary>每组卡片的位置（画进底图用），以及正在排的那一组从哪儿开始。</summary>
     private readonly List<RectangleF> _cards = new();
 
-    private int _y = ContentTop;
+    private int _y;
     private int _cardTop = -1;
     private int _barY;
     private Bitmap? _backdrop;
@@ -159,9 +153,6 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     /// <summary>正在淡的那张交接图。</summary>
     private PageSwap? _swap;
 
-    /// <summary>窗口高度：换页时滑过去。</summary>
-    private readonly Anim _hA;
-
     public SettingsForm(AppConfig cfg, ElectricityApi api, Func<string, Summary?>? summaryOf = null,
         TaskbarWidget? widget = null)
     {
@@ -170,6 +161,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         _api = api;
         _summaryOf = summaryOf;
         _widget = widget;
+        _canvas = new PageCanvas(this);
         _alertKey = _draft.CurrentDorm;
 
         Text = "设置";
@@ -182,9 +174,8 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         ForeColor = Theme.Text;
         Font = Theme.FontBase;
         DoubleBuffered = true;
-        ClientSize = new Size(W, 520);
+        ClientSize = new Size(W, ViewHeight);
         Theme.ApplyDarkChrome(this);
-        _hA = new Anim(this, 520, 260, ApplyHeight);
 
         foreach (Control c in new Control[]
                  {
@@ -213,10 +204,16 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
                      ("组件", Page.Widget), ("数据", Page.Data), ("关于", Page.About),
                  })
             _tabs.Add(text, p);
-        _tabs.SetBounds(CardX, 14, CardR - CardX, 34);
+        _tabs.SetBounds(CardX, 14, W - CardX * 2, 38);
+        _tabs.TabIndex = 0;
         _tabs.SelectionChanged += tag => ShowPage((Page)tag);
         Controls.Add(_tabs);
 
+        _viewport.TabIndex = 1;
+        _viewport.Controls.Add(_canvas);
+        Controls.Add(_viewport);
+        _btnClose.TabIndex = 2;
+        _btnSave.TabIndex = 3;
         _btnSave.Click += (_, _) => Apply();
         Controls.Add(_btnSave);
 
@@ -224,6 +221,19 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         Controls.Add(_btnClose);
 
         Controls.Add(_saved);
+        LayoutFrame();
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        Rectangle work = Screen.FromControl(this).WorkingArea;
+        int available = work.Height - (Height - ClientSize.Height) - 32;
+        ClientSize = new Size(W, Math.Min(ViewHeight, Math.Max(240, available)));
+        if (StartPosition != FormStartPosition.Manual)
+            Top = Math.Clamp(Top, work.Top, Math.Max(work.Top, work.Bottom - Height));
+        LayoutFrame();
+        FitCanvas(_y);
     }
 
     /// <summary>保存：值写回真配置、外面立刻跟上，<b>窗口留在当前页</b>。</summary>
@@ -264,7 +274,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         {
             if (tag is not string key || key == _alertKey) return;
             _alertKey = key;
-            BeginInvoke(() => ShowPage(Page.Alert));
+            ShowPage(Page.Alert);
         };
 
         _btnAddDorm.Click += (_, _) => AddDorm();
@@ -284,7 +294,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         _btnOpenRelease.Click += (_, _) => UpdateService.OpenUrl(_latestReleaseUrl);
     }
 
-    /// <summary>换页：上一页的控件收走，重新排这一页，窗口高度按内容定。</summary>
+    /// <summary>换页时只重排内容，分页条和保存区留在原位。</summary>
     private void ShowPage(Page p)
     {
         StoreAlertSpins();        // 重摆之前先把阈值收进副本，不然刚调的数就没了
@@ -294,25 +304,28 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         _dormMsg.Text = "";
         _mailResult.Text = "";
 
-        // 真换页才做交接（同一页只是换了间宿舍就不做：那时候切换器自己正滑着，盖上一张图会把它冻住）
-        bool turning = p != _page && Visible;
+        bool samePage = p == _page;
+        bool turning = !samePage && Visible;
         _swap?.Kill();
         _swap = null;
-        int from = _barY;
-        Bitmap? before = turning ? RenderPage(from) : null;
+        Bitmap? before = turning ? RenderPage() : null;
+        int scroll = samePage ? -_viewport.AutoScrollPosition.Y : 0;
+        bool keepPicker = samePage && p == Page.Alert && _draft.Dorms.Count > 1;
 
-        SuspendLayout();
+        _canvas.SuspendLayout();
+        _viewport.SuspendLayout();
         _tabs.Select(p);
 
         foreach (Control c in _shown)
         {
-            Controls.Remove(c);
+            if (keepPicker && c == _segAlertDorm) continue;
+            _canvas.Controls.Remove(c);
             if (!_keep.Contains(c)) c.Dispose();
         }
         _shown.Clear();
         _cards.Clear();
         _cardTop = -1;
-        _y = ContentTop;
+        _y = 0;
         _page = p;
 
         switch (p)
@@ -326,46 +339,29 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
 
         _y += 6;
         CloseCard();
-        LayoutBottomBar();
+        FitCanvas(_y);
         SyncEnabled();
-        ResumeLayout();
+        _canvas.ResumeLayout();
+        _viewport.ResumeLayout();
+        _viewport.AutoScrollPosition = new Point(0, scroll);
         Invalidate(true);
 
         if (before is not null)
-        {
-            int h = Math.Max(from, _barY);
-            _swap = PageSwap.Play(this, new Rectangle(0, SwapTop, W, h - SwapTop),
-                before, RenderPage(from));
-        }
+            _swap = PageSwap.Play(this, _viewport.Bounds, before, RenderPage());
     }
 
-    /// <summary>
-    /// 把眼下这一页整个画成一张图：底图 + 这一页摆着的控件。
-    /// 兄弟控件之间没法互相透出来，换页想淡入淡出就只能先各画一张，见 <see cref="PageSwap"/>。
-    /// <paramref name="barY"/> 是那一页按钮栏的位置，图只画到那儿——按钮栏两边都一样，不用跟着淡。
-    /// </summary>
-    private Bitmap? RenderPage(int barY)
+    private Bitmap? RenderPage()
     {
-        int h = Math.Max(barY, _barY) - SwapTop;
-        if (h < 1) return null;
+        if (_viewport.Width < 1 || _viewport.Height < 1) return null;
+        var bmp = new Bitmap(_viewport.Width, _viewport.Height);
         try
         {
-            var bmp = new Bitmap(W, h);
-            using (Graphics g = Graphics.FromImage(bmp))
-                g.DrawImage(BackdropImage, new Rectangle(0, 0, W, h),
-                    new Rectangle(0, SwapTop, W, h), GraphicsUnit.Pixel);
-
-            foreach (Control c in _shown)
-            {
-                var at = new Rectangle(c.Left, c.Top - SwapTop, c.Width, c.Height);
-                if (c.Width < 1 || c.Height < 1 || at.Top < 0 || at.Bottom > h) continue;
-                c.DrawToBitmap(bmp, at);
-            }
+            _viewport.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
             return bmp;
         }
         catch
         {
-            // 画不出来就不做交接动画，页面照样能换
+            bmp.Dispose();
             return null;
         }
     }
@@ -373,45 +369,41 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     private void Put(Control c)
     {
         _shown.Add(c);
-        Controls.Add(c);
+        c.TabIndex = _shown.Count;
+        if (c.Parent != _canvas) _canvas.Controls.Add(c);
     }
 
     /// <summary>出图用：切到第几页（0 宿舍 / 1 提醒 / 2 组件 / 3 数据 / 4 关于）。</summary>
     internal void DevShowPage(int index) => ShowPage((Page)Math.Clamp(index, 0, 4));
 
-    private void LayoutBottomBar()
+    private void FitCanvas(int contentHeight)
     {
-        int h = Math.Max(320, _y + 54);
-
-        // 高度滑过去，不是"啪"地跳一下（第一次摆页面时窗口还没显示，直接就位）
-        if (Visible && IsHandleCreated) _hA.To(h);
-        else _hA.Set(h);
-
         _backdrop?.Dispose();
         _backdrop = null;
+        _viewport.AutoScrollPosition = Point.Empty;
+        int gutter = Math.Max(18, SystemInformation.VerticalScrollBarWidth);
+        _canvas.Bounds = new Rectangle(0, 0, W - gutter, Math.Max(contentHeight, _viewport.Height));
+        _viewport.AutoScrollMinSize = new Size(0, contentHeight);
     }
 
-    /// <summary>窗口高度动画的每一帧：按钮栏跟着底边走，那条分隔线也跟着挪。</summary>
-    private void ApplyHeight(double v)
+    private void LayoutFrame()
     {
-        int h = Math.Max(1, (int)Math.Round(v));
-        _barY = h - 54;
-
-        _btnSave.SetBounds(W - 20 - 92, h - 43, 92, 34);
-        _btnClose.SetBounds(_btnSave.Left - 10 - 84, h - 43, 84, 34);
-        _saved.SetBounds(LabelX, h - 38, _btnClose.Left - 12 - LabelX, 24);
-
-        if (ClientSize.Height != h) ClientSize = new Size(W, h);
-        Invalidate();
+        _barY = ClientSize.Height - 56;
+        _viewport.SetBounds(0, ContentTop, W, Math.Max(1, _barY - ContentTop));
+        _btnSave.SetBounds(W - 20 - 96, _barY + 9, 96, 38);
+        _btnClose.SetBounds(_btnSave.Left - 8 - 84, _barY + 9, 84, 38);
+        _saved.SetBounds(LabelX, _barY + 15, _btnClose.Left - 12 - LabelX, 24);
     }
 
     // ---------- 宿舍 ----------
 
     private void BuildDorms()
     {
-        Section("正在记录的宿舍");
-        if (_draft.Dorms.Count == 0) Hint("还没有宿舍");
-        else foreach (Dorm d in _draft.Dorms.ToList()) DormRow(d);
+        if (_draft.Dorms.Count > 0)
+        {
+            Section("已添加的宿舍");
+            foreach (Dorm d in _draft.Dorms.ToList()) DormRow(d);
+        }
 
         Section("添加宿舍");
         AddDormRow();
@@ -438,7 +430,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         del.Click += (_, _) => RemoveDorm(d);
         Put(del);
 
-        var test = new UiButton("查一下") { Radius = 6f };
+        var test = new UiButton("查询") { Radius = 6f };
         test.SetBounds(del.Left - 8 - 68, _y - 3, 68, 32);
         test.Click += async (_, _) => await TestDormAsync(d, test, result);
         Put(test);
@@ -567,21 +559,18 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         _alertKey = d.Key;
         LoadDormAlert(d);
 
-        Section("配哪一间");
+        Section("触发条件");
         DormPicker(d);
-
-        Section("什么时候提醒");
-        Row("剩余低于", _threshold, "度", 110);
+        Row("剩余电量低于", _threshold, "度", 110);
         // 这一项是 0 就不看"还能用几天"
         Row("预计可用不足", _daysLeft, "天", 110);
 
-        Section("怎么提醒");
+        Section("提醒方式");
         AddToggle(_tglNotify, _btnNotifyTest);
         AddToggle(_tglMail, _btnMailTest);
         Result(_mailResult);
 
-        if (d.MailTo.Count == 0) Hint("还没有收件人");
-        else foreach (string to in d.MailTo.ToList()) MailRow(d, to);
+        foreach (string to in d.MailTo.ToList()) MailRow(d, to);
         AddMailRow();
 
         MailFromCard();
@@ -598,10 +587,13 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     /// <summary>配哪一间：两间以上摆切换器，只有一间就写一行房间名。</summary>
     private void DormPicker(Dorm d)
     {
+        var label = new UiLabel { Text = "宿舍", ForeColor = Theme.TextSub };
+        label.SetBounds(LabelX, _y, InputX - LabelX - 8, 30);
+        Put(label);
         if (_draft.Dorms.Count < 2)
         {
             var only = new UiLabel { Text = d.Label, ForeColor = Theme.Text };
-            only.SetBounds(LabelX, _y, RightX - LabelX, 26);
+            only.SetBounds(InputX, _y, RightX - InputX, 30);
             Put(only);
             _y += 32;
             return;
@@ -610,7 +602,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         // 名单没变就一格都不动：每换一间宿舍这一页都要重摆，清空重来的话滑块会先弹回第一格
         _segAlertDorm.SetItems(_draft.Dorms.Select(x => (x.Short, (object)x.Key)), d.Key);
         _segAlertDorm.FitWidth(84);
-        _segAlertDorm.SetBounds(LabelX, _y - 2, Math.Min(_segAlertDorm.Width, RightX - LabelX), 30);
+        _segAlertDorm.SetBounds(InputX - 4, _y - 2, Math.Min(_segAlertDorm.Width, RightX - InputX + 4), 34);
         Put(_segAlertDorm);
         _y += 38;
     }
@@ -741,7 +733,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         PreviewWidgetPosition();
         ShowWidgetPosition();
 
-        Section("其它");
+        Section("启动");
         AddToggle(_tglAutoStart);
     }
 
@@ -828,7 +820,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     {
         Section("应用信息");
 
-        var appName = new UiLabel { Text = "宿舍电费助手（BillSystem）", Font = Theme.FontBold, ForeColor = Theme.Text };
+        var appName = new UiLabel { Text = "宿舍电费助手", Font = Theme.FontMid, ForeColor = Theme.Text };
         appName.SetBounds(LabelX, _y, 260, 24);
         Put(appName);
 
@@ -858,29 +850,10 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         dirVal.SetBounds(LabelX + 82, _y, RightX - 76 - 10 - (LabelX + 82), 26);
         Put(dirVal);
 
-        var openDir = new UiButton("打开") { Radius = 6f };
+        var openDir = new UiButton("打开目录") { Radius = 6f };
         openDir.SetBounds(RightX - 76, _y - 3, 76, 32);
         openDir.Click += (_, _) => OpenFolder(installDir);
         Put(openDir);
-        _y += 36;
-
-        var repoCap = new UiLabel { Text = "项目主页", ForeColor = Theme.TextSub };
-        repoCap.SetBounds(LabelX, _y, 76, 26);
-        Put(repoCap);
-
-        var repoVal = new UiLabel
-        {
-            Text = "github.com/codeBennyLaw/BillSystem",
-            Font = Theme.FontSmall,
-            ForeColor = Theme.TextDim,
-        };
-        repoVal.SetBounds(LabelX + 82, _y, RightX - 76 - 10 - (LabelX + 82), 26);
-        Put(repoVal);
-
-        var openRepo = new UiButton("访问") { Radius = 6f };
-        openRepo.SetBounds(RightX - 76, _y - 3, 76, 32);
-        openRepo.Click += (_, _) => UpdateService.OpenUrl(InstallLocator.RepoUrl);
-        Put(openRepo);
         _y += 36;
 
         Section("版本更新");
@@ -893,6 +866,10 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
 
         _btnOpenRelease.SetBounds(RightX - 76, _y - 2, 76, 32);
         Put(_btnOpenRelease);
+        var openRepo = new UiButton("项目主页", BtnKind.Quiet);
+        openRepo.SetBounds(_btnOpenRelease.Left - 86, _y - 2, 78, 32);
+        openRepo.Click += (_, _) => UpdateService.OpenUrl(InstallLocator.RepoUrl);
+        Put(openRepo);
         _y += 38;
 
         _updateStatus.SetBounds(LabelX, _y, RightX - LabelX, 20);
@@ -1060,7 +1037,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     {
         CloseCard();
 
-        var lb = new UiLabel { Text = title, Font = Theme.FontBold, ForeColor = Theme.Accent };
+        var lb = new UiLabel { Text = title, Font = Theme.FontBold, ForeColor = Theme.Text };
         lb.SetBounds(CardX + 12, _y, CardR - CardX - 24, 18);
         Put(lb);
 
@@ -1074,7 +1051,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     {
         if (_cardTop < 0)
         {
-            _y += _y == ContentTop ? 0 : 14;
+            _y += _y == 0 ? 0 : 14;
             return;
         }
 
@@ -1151,21 +1128,20 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
 
     // ---------- 底图 / 取值 ----------
 
-    /// <summary>
-    /// 窗口底图：柔光背景 + 几张分组玻璃卡，换页时重合成一次。
-    /// 按钮栏那条分隔线不画进来——它跟着窗口高度动，画进图里等于每一帧都要重合成一张。
-    /// </summary>
-    public Bitmap BackdropImage => _backdrop ??= BuildBackdrop();
+    public Bitmap BackdropImage => Theme.Backdrop(ClientSize);
+
+    private Bitmap PageBackdrop => _backdrop ??= BuildBackdrop();
 
     private Bitmap BuildBackdrop()
     {
-        var size = new Size(W, BackdropH);
+        var size = _canvas.Size;
         var bmp = new Bitmap(size.Width, size.Height);
         using Graphics g = Graphics.FromImage(bmp);
-        g.DrawImageUnscaled(Theme.Backdrop(size), 0, 0);
+        g.Clear(Theme.Bg);
+        g.DrawImageUnscaled(BackdropImage, 0, -ContentTop);
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
-        foreach (RectangleF card in _cards) Theme.Glass(g, card, 16f, 0.05f);
+        foreach (RectangleF card in _cards) Theme.Glass(g, card, 15f, 0.05f);
         return bmp;
     }
 
@@ -1186,8 +1162,38 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
             _updateCts?.Dispose();
             _updater.Dispose();
             _backdrop?.Dispose();
+            foreach (Control c in _keep)
+                if (c.Parent is null) c.Dispose();
         }
         base.Dispose(disposing);
+    }
+
+    private sealed class PageCanvas(SettingsForm owner) : Panel, Theme.IBackdropHost
+    {
+        public Bitmap BackdropImage => owner.PageBackdrop;
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (Width > 0 && Height > 0) e.Graphics.DrawImageUnscaled(BackdropImage, 0, 0);
+        }
+    }
+
+    private sealed class SettingsViewport : Panel, IWheelScroll
+    {
+        public SettingsViewport()
+        {
+            AutoScroll = true;
+            BackColor = Color.Transparent;
+            TabStop = false;
+        }
+
+        public void ScrollByWheel(int delta)
+        {
+            int max = Math.Max(0, AutoScrollMinSize.Height - ClientSize.Height);
+            if (max == 0) return;
+            int next = -AutoScrollPosition.Y - (int)Math.Round(delta / 120d * 72);
+            AutoScrollPosition = new Point(0, Math.Clamp(next, 0, max));
+        }
     }
 
     /// <summary>关掉的开关下面那些输入框跟着灰掉，免得填了半天不起作用。</summary>

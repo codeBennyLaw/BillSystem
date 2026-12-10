@@ -27,10 +27,14 @@ internal sealed class Wheel : IMessageFilter
         // 消息本来要发给谁：拿它所在的窗口当搜索起点，多开几个窗口时才不会串
         Control? to = Control.FromHandle(m.HWnd);
         if ((to?.FindForm() ?? to as Form) is not { } host) return false;
-        if (Deepest(host, Control.MousePosition) is not IWheelScroll target) return false;
-
-        target.ScrollByWheel((short)((m.WParam.ToInt64() >> 16) & 0xFFFF));
-        return true;
+        for (Control? hit = Deepest(host, Control.MousePosition); hit is not null; hit = hit.Parent)
+        {
+            if (hit is UiSpin { ContainsFocus: true }) return false;
+            if (hit is not IWheelScroll target) continue;
+            target.ScrollByWheel((short)((m.WParam.ToInt64() >> 16) & 0xFFFF));
+            return true;
+        }
+        return false;
     }
 
     /// <summary>鼠标底下最里层那个控件（<see cref="Control.GetChildAtPoint(Point)"/> 一次只看一层）。</summary>
