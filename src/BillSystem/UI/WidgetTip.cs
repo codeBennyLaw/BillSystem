@@ -79,20 +79,22 @@ internal sealed class WidgetTip : Form
         return new Size(w + PadX * 2, h);
     }
 
-    /// <summary>贴在组件外侧（任务栏在下面就显示在上面，反之显示在下面），并夹在屏幕内。</summary>
-    public void ShowNear(Rectangle anchor)
+    /// <summary>在组件朝向桌面的一侧展示悬停卡。</summary>
+    public void ShowNear(Rectangle anchor, TaskbarEdge edge)
     {
         Size sz = Measure();
-        Rectangle screen = Screen.FromRectangle(anchor).Bounds;
         Rectangle work = Screen.FromRectangle(anchor).WorkingArea;
+        const int gap = 8;
 
-        int y = anchor.Top - sz.Height - 8;
-        if (y < screen.Top + 4) y = anchor.Bottom + 8;                 // 任务栏在顶上
-        y = Math.Clamp(y, screen.Top + 4, Math.Max(screen.Top + 4, screen.Bottom - sz.Height - 4));
-
-        int x = anchor.Left;
-        if (x + sz.Width > work.Right - 8) x = work.Right - 8 - sz.Width;
-        x = Math.Max(work.Left + 8, x);
+        (int x, int y) = edge switch
+        {
+            TaskbarEdge.Top => (anchor.Left, anchor.Bottom + gap),
+            TaskbarEdge.Left => (anchor.Right + gap, anchor.Top),
+            TaskbarEdge.Right => (anchor.Left - sz.Width - gap, anchor.Top),
+            _ => (anchor.Left, anchor.Top - sz.Height - gap),
+        };
+        x = Math.Clamp(x, work.Left + gap, Math.Max(work.Left + gap, work.Right - sz.Width - gap));
+        y = Math.Clamp(y, work.Top + gap, Math.Max(work.Top + gap, work.Bottom - sz.Height - gap));
 
         Bounds = new Rectangle(x, y, sz.Width, sz.Height);
         if (sz != _regionSize)

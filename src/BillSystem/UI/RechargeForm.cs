@@ -30,12 +30,13 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
 
     private readonly UiLabel _who = new();
     private readonly List<UiButton> _presetBtns = new();
+    private readonly UiLabel _customLabel = new() { Text = "自定义（元）", ForeColor = Theme.TextSub };
     private readonly UiText _custom = new()
     {
         DigitsOnly = true,
         MaxLength = 4,
-        Placeholder = "自定义",
         TextAlign = HorizontalAlignment.Center,
+        AccessibleName = "自定义充值金额（元）",
     };
     private readonly UiButton _btnPay = new("生成付款码", BtnKind.Primary);
     private readonly UiLabel _state = new();
@@ -117,7 +118,8 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
         int i = 0;
         foreach (UiButton b in _presetBtns) b.TabIndex = i++;
         _custom.TabIndex = i++;
-        _btnPay.TabIndex = i;
+        _btnPay.TabIndex = i++;
+        _list.TabIndex = i;
     }
 
     /// <summary>
@@ -175,7 +177,7 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
         _who.Text = session.Dorm.Label;
         SetStateText("", Theme.TextSub);
         UpdatePayButton();
-        ShowLocal();
+        ShowLocal(resetScroll: true);
         _ = ReloadHistoryAsync();
         Invalidate(true);
     }
@@ -200,6 +202,7 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
         // 输入框里有东西就以它为准，不用先点预设
         _custom.TextEdited += ApplyCustom;
         _custom.Submitted += () => { if (_amountOk && !_busy) _ = StartOrderAsync(); };
+        Controls.Add(_customLabel);
         Controls.Add(_custom);
 
         _btnPay.Click += (_, _) => _ = StartOrderAsync();
@@ -209,7 +212,7 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
         Controls.Add(_state);
 
         _histTitle.Font = Theme.FontBold;
-        _histTitle.ForeColor = Theme.Accent;
+        _histTitle.ForeColor = Theme.Text;
         _histTitle.Text = "充值记录";
         Controls.Add(_histTitle);
 
@@ -257,14 +260,16 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
         const int bw = 80, bh = 34, gap = 8;
         for (int i = 0; i < _presetBtns.Count; i++)
             _presetBtns[i].SetBounds(Pad + (bw + gap) * i, 60, bw, bh);
-        _custom.SetBounds(Pad + (bw + gap) * _presetBtns.Count, 60, 92, bh);
+        int customX = Pad + (bw + gap) * _presetBtns.Count + 4;
+        _customLabel.SetBounds(customX, 60, 92, bh);
+        _custom.SetBounds(customX + 92, 60, 94, bh);
 
         _btnPay.SetBounds(Pad, 104, 168, 36);
         _state.SetBounds(_btnPay.Right + 14, 104, Math.Max(80, w - _btnPay.Right - 14 - Pad), 36);
 
         _histTitle.SetBounds(Pad, CardBottom + 16, 80, 22);
         _histSum.SetBounds(Pad + 88, CardBottom + 17, Math.Max(80, w - Pad * 2 - 88), 20);
-        _list.SetBounds(Pad, CardBottom + 44, w - Pad * 2, Math.Max(80, h - CardBottom - 44 - Pad));
+        _list.SetBounds(Pad, CardBottom + 44, w - Pad * 2, RecordList.FitHeight(h - CardBottom - 44 - Pad));
 
         Invalidate(true);
     }
@@ -490,11 +495,11 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
 
     // ---------- 历史 ----------
 
-    private void ShowLocal()
+    private void ShowLocal(bool resetScroll = false)
     {
-        _list.SetItems(Store.Snapshot());
+        _list.SetItems(Store.Snapshot(), resetScroll);
         _histSum.Say(Store.Count == 0
-            ? "还没有充值记录"
+            ? ""
             : $"共 {Store.Count} 笔 · 累计 {Store.TotalYuan():0.##} 元 · 本月 {Store.MonthTotalYuan():0.##} 元",
             Theme.TextDim);
     }
@@ -502,15 +507,16 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
     private async Task ReloadHistoryAsync()
     {
         if (_offline) return;
+        RechargeStore store = Store;
         _lastHist = DateTime.Now;
         try
         {
             List<RechargeRecord> fromServer =
-                await _api.QueryHistoryAsync(Store.Building, Store.Room, ct: _life.Token);
+                await _api.QueryHistoryAsync(store.Building, store.Room, ct: _life.Token);
             if (IsDisposed) return;
 
-            Store.Merge(fromServer);
-            ShowLocal();      // 新增了几笔不用另说一句，列表和"共 N 笔"自己就变了
+            store.Merge(fromServer);
+            if (ReferenceEquals(store, Store)) ShowLocal();
         }
         catch (OperationCanceledException)
         {
@@ -518,7 +524,7 @@ internal sealed class RechargeForm : Form, Theme.IBackdropHost
         }
         catch (Exception ex)
         {
-            if (IsDisposed) return;
+            if (IsDisposed || !ReferenceEquals(store, Store)) return;
             ShowLocal();
             // 说一声就好，几秒后自己让回"共 N 笔 · 累计…"，本地那份记录照样能翻
             _histSum.Flash($"记录没拉到：{ex.Message}", Theme.Bad, 5000, _histSum.Text, Theme.TextDim);

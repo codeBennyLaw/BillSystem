@@ -175,9 +175,7 @@ public sealed class RechargeStore
             for (int i = _records.Count - 1; i >= 0; i--)      // 内存倒序 → 文件正序
                 sb.Append(JsonSerializer.Serialize(_records[i])).Append(Environment.NewLine);
 
-            string tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
-            File.Move(tmp, FilePath, overwrite: true);
+            AtomicFile.WriteAllText(FilePath, sb.ToString());
         }
         catch (Exception)
         {

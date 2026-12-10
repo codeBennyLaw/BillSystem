@@ -42,8 +42,12 @@ public sealed class AppConfig
     /// <summary>组件里多显示一列"今日 / 日均"。</summary>
     public bool WidgetShowExtra { get; set; } = true;
 
-    /// <summary>组件距任务栏左边缘的像素偏移。</summary>
+    /// <summary>旧配置的像素偏移，从横向任务栏左端或竖向任务栏顶端算起。</summary>
     public int WidgetOffsetX { get; set; } = 4;
+
+    /// <summary>组件在任务栏可用行程中的比例。旧配置没有此值时沿用像素偏移。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? WidgetPosition { get; set; }
 
     // ---------- 低电量提醒 ----------
 
@@ -134,27 +138,25 @@ public sealed class AppConfig
         Converters = { new JsonStringEnumConverter() },
     };
 
+    private static readonly object SaveGate = new();
+    private static readonly System.Text.UTF8Encoding Utf8NoBom = new(false);
+
+    [JsonIgnore]
+    public static string BackupConfigPath => ConfigPath + ".bak";
+
     public static AppConfig Load()
     {
-        try
+        Directory.CreateDirectory(DataDir);
+
+        // 优先读主配置；如果上次断电/异常导致主配置损坏，自动从 .bak 恢复
+        foreach (string candidate in new[] { ConfigPath, BackupConfigPath })
         {
-            Directory.CreateDirectory(DataDir);
-            if (File.Exists(ConfigPath))
+            if (TryReadConfig(candidate) is { } loaded)
             {
-                var cfg = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(ConfigPath), JsonOpts);
-                if (cfg is not null)
-                {
-                    cfg.Normalize();
-                    // 顺手写回去：新版本加的字段和被 Normalize 夹回范围的值都落进文件，
-                    // 自己翻 config.json 时看到的就是程序真在用的那份
-                    cfg.Save();
-                    return cfg;
-                }
+                loaded.Normalize();
+                loaded.Save();
+                return loaded;
             }
-        }
-        catch
-        {
-            // 配置坏了就用默认值，不该因此打不开程序
         }
 
         var fresh = new AppConfig();
@@ -162,16 +164,31 @@ public sealed class AppConfig
         return fresh;
     }
 
-    public void Save()
+    private static AppConfig? TryReadConfig(string path)
     {
         try
         {
-            Directory.CreateDirectory(DataDir);
-            File.WriteAllText(ConfigPath, JsonSerializer.Serialize(this, JsonOpts));
+            if (!File.Exists(path)) return null;
+            return JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(path, Utf8NoBom), JsonOpts);
         }
         catch
         {
-            // 写不进去也不影响本次运行
+            return null;
+        }
+    }
+
+    public void Save()
+    {
+        lock (SaveGate)
+        {
+            try
+            {
+                Services.AtomicFile.WriteAllText(ConfigPath, JsonSerializer.Serialize(this, JsonOpts), BackupConfigPath);
+            }
+            catch
+            {
+                // 写不进去也不影响本次运行
+            }
         }
     }
 
@@ -183,7 +200,9 @@ public sealed class AppConfig
         foreach (Dorm d in Dorms) d.Normalize();
         CurrentDorm = Current?.Key ?? "";
 
-        WidgetOffsetX = Math.Clamp(WidgetOffsetX, 0, 2000);
+        WidgetOffsetX = Math.Max(0, WidgetOffsetX);
+        if (WidgetPosition is { } position)
+            WidgetPosition = double.IsFinite(position) ? Math.Clamp(position, 0, 1) : null;
 
         MailFrom = (MailFrom ?? "").Trim();
         MailAuthCode = (MailAuthCode ?? "").Trim();
@@ -208,6 +227,7 @@ public sealed class AppConfig
         ShowWidget = o.ShowWidget;
         WidgetShowExtra = o.WidgetShowExtra;
         WidgetOffsetX = o.WidgetOffsetX;
+        WidgetPosition = o.WidgetPosition;
         MailFrom = o.MailFrom;
         MailAuthCode = o.MailAuthCode;
         StartWithWindows = o.StartWithWindows;

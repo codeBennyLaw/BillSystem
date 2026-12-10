@@ -1,5 +1,6 @@
 using BillSystem.Models;
 using BillSystem.Services;
+using BillSystem.Shared;
 using BillSystem.UI;
 
 namespace BillSystem;
@@ -13,8 +14,10 @@ internal sealed class TrayContext : ApplicationContext
     private readonly AppConfig _cfg;
     private readonly ElectricityApi _api = new();
     private readonly RechargeApi _rechargeApi = new();
+    private readonly InstanceBridge _bridge = new();
     private readonly NotifyIcon _tray = new();
     private readonly ContextMenuStrip _menu = new();
+    private readonly ToolStripMenuItem _menuRefresh = new("立即刷新");
     private readonly ToolStripMenuItem _menuRecharge = new("充值…");
     private readonly ToolStripMenuItem _widgetToggle = new("显示任务栏组件") { CheckOnClick = true };
     private readonly MainForm _main;
@@ -33,6 +36,7 @@ internal sealed class TrayContext : ApplicationContext
     public TrayContext(bool silent)
     {
         _cfg = AppConfig.Load();
+        InstallLocator.RecordLastRunDir();
 
         _main = new MainForm(_cfg);
         _ = _main.Handle; // 先建句柄，保证 SynchronizationContext 已就绪
@@ -50,9 +54,21 @@ internal sealed class TrayContext : ApplicationContext
         _tray.BalloonTipClicked += (_, _) => ShowMain();
         SetTrayIcon(Theme.Accent);
 
+        _main.RefreshRequested += RefreshNow;
         _main.RechargeRequested += OpenRecharge;
         _main.SettingsRequested += OpenSettings;
         _main.DormSwitched += SelectDorm;
+
+        _bridge.ShowRequested += () =>
+        {
+            if (_main.IsHandleCreated && !_main.IsDisposed)
+                _main.BeginInvoke(ShowMain);
+        };
+        _bridge.ShutdownRequested += () =>
+        {
+            if (_main.IsHandleCreated && !_main.IsDisposed)
+                _main.BeginInvoke(ExitApp);
+        };
 
         SyncSessions();
         if (!silent) _main.ShowAndFocus();
@@ -134,6 +150,7 @@ internal sealed class TrayContext : ApplicationContext
     /// <summary>把正看着那一间眼下的状态铺到组件、托盘图标和提示上。</summary>
     private void RefreshCurrent()
     {
+        _menuRefresh.Enabled = _cur is not null;
         _menuRecharge.Enabled = _cur is not null;
         ApplyWidgetVisibility();
 
@@ -155,6 +172,8 @@ internal sealed class TrayContext : ApplicationContext
         _menu.Font = Theme.FontBase;
 
         _menu.Items.Add("打开主界面", null, (_, _) => ShowMain());
+        _menuRefresh.Click += (_, _) => RefreshNow();
+        _menu.Items.Add(_menuRefresh);
         _menuRecharge.Click += (_, _) => OpenRecharge();
         _menu.Items.Add(_menuRecharge);
         _menu.Items.Add(new ToolStripSeparator());
@@ -186,6 +205,13 @@ internal sealed class TrayContext : ApplicationContext
     {
         if (_main.Visible && _main.WindowState != FormWindowState.Minimized) _main.Hide();
         else ShowMain();
+    }
+
+    private void RefreshNow()
+    {
+        if (_cur is null) return;
+        _cur.Poll.Wake();
+        _ = SyncRechargesAsync(_cur);
     }
 
     private void ShowMain()
@@ -334,7 +360,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         // 试邮件里要带上"这一间眼下剩多少"，所以按房号把汇总现算给设置窗口
         using var dlg = new SettingsForm(_cfg, _api,
-            key => _sessions.FirstOrDefault(s => s.Dorm.Key == key)?.Summarize());
+            key => _sessions.FirstOrDefault(s => s.Dorm.Key == key)?.Summarize(), _widget);
         dlg.TestNotifyRequested += d => Notify("测试通知",
             $"能看到这条，{d.Short} 的低电量提醒就弹得出来。", ToolTipIcon.Info);
 
@@ -346,6 +372,7 @@ internal sealed class TrayContext : ApplicationContext
             SyncSessions();
         };
 
+        dlg.UpdateInstallLaunched += ExitApp;
         dlg.ShowDialog(_main.Visible ? _main : null);
     }
 
@@ -370,6 +397,7 @@ internal sealed class TrayContext : ApplicationContext
             _rechargeForm?.Dispose();
             _main.Dispose();
             _api.Dispose();
+            _bridge.Dispose();
             _rechargeApi.Dispose();
             Glyphs.DestroyIcon(_trayIcon);
         }

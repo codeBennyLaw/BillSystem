@@ -1,0 +1,30 @@
+#include <windows.h>
+#include "version.h"
+
+101 RCDATA "payload.lzms"
+1 RT_MANIFEST "Setup.manifest"
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION_NUM
+PRODUCTVERSION APP_VERSION_NUM
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName", "codeBennyLaw"
+            VALUE "FileDescription", "宿舍电费助手安装程序"
+            VALUE "FileVersion", APP_VERSION_TEXT
+            VALUE "OriginalFilename", "BillSystem-Setup.exe"
+            VALUE "ProductName", "宿舍电费助手"
+            VALUE "ProductVersion", APP_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

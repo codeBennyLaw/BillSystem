@@ -14,7 +14,7 @@ internal static class Theme
 
     public static readonly Color Text = Color.FromArgb(0xEC, 0xEF, 0xF4);
     public static readonly Color TextSub = Color.FromArgb(0x9B, 0xA3, 0xB2);
-    public static readonly Color TextDim = Color.FromArgb(0x6A, 0x72, 0x80);
+    public static readonly Color TextDim = Color.FromArgb(0x8A, 0x94, 0xA5);
 
     public static readonly Color Accent = Color.FromArgb(0x4C, 0x8D, 0xFF);
     public static readonly Color Good = Color.FromArgb(0x34, 0xD3, 0x99);
@@ -40,6 +40,8 @@ internal static class Theme
     public static readonly Font FontBold = new(Family, 9f, FontStyle.Bold);
     public static readonly Font FontBig = new(Family, 21f, FontStyle.Bold);
     public static readonly Font FontTitle = new(Family, 13.5f, FontStyle.Bold);
+    public static readonly Font FontHeading = new(Family, 17f, FontStyle.Bold);
+    public static readonly Font FontDisplay = new(Family, 32f, FontStyle.Bold);
 
     private static string PickFamily(params string[] candidates)
     {
@@ -299,7 +301,7 @@ internal static class Theme
         ox = 0;
         oy = 0;
         Control top = c;
-        while (top.Parent is not null)
+        while (top.Parent is not null && top is not IBackdropHost)
         {
             ox += top.Left;
             oy += top.Top;
@@ -316,7 +318,8 @@ internal static class Theme
     /// <paramref name="opacity"/> 是整块玻璃的淡入程度（入场动画用）。
     /// </summary>
     public static void Glass(Graphics g, RectangleF r, float radius,
-        float lift = 0f, float density = 1f, bool shadow = true, Color? glow = null, float opacity = 1f)
+        float lift = 0f, float density = 1f, bool shadow = true, Color? glow = null, float opacity = 1f,
+        PointF? pointer = null)
     {
         if (r.Width < 1f || r.Height < 1f) return;
         lift = Math.Clamp(lift, 0f, 1f);
@@ -342,6 +345,10 @@ internal static class Theme
                        LinearGradientMode.Vertical))
                 g.FillPath(halo, path);
 
+        // 鼠标悬停时随光标游走的液态玻璃折射光斑，裁剪在玻璃轮廓内
+        if (pointer is { } pt && lift > 0.01f)
+            PointerRefraction(g, path, r, pt, glow ?? Color.White, lift * opacity);
+
         using (var edge = new LinearGradientBrush(grad,
                    Color.FromArgb(A((70 + 60 * lift) * opacity), 255, 255, 255),
                    Color.FromArgb(A((14 + 10 * lift) * opacity), 255, 255, 255), LinearGradientMode.ForwardDiagonal))
@@ -349,7 +356,37 @@ internal static class Theme
             g.DrawPath(pen, path);
 
         InnerRim(g, r, radius, (1f + 0.6f * lift) * opacity);
-        Specular(g, r, radius, (0.55f + 0.45f * lift) * opacity);
+        float focusX = pointer is { } p2 && r.Width > 1f
+            ? Math.Clamp((p2.X - r.X) / r.Width, 0.14f, 0.86f)
+            : 0.2f;
+        Specular(g, r, radius, (0.55f + 0.45f * lift) * opacity, focusX);
+    }
+
+    private static void PointerRefraction(
+        Graphics g, GraphicsPath clipPath, RectangleF r, PointF pt, Color tint, float amount)
+    {
+        float rad = Math.Clamp(Math.Max(r.Width, r.Height) * 0.52f, 28f, 150f);
+        var state = g.Save();
+        try
+        {
+            g.SetClip(clipPath, CombineMode.Intersect);
+            var box = new RectangleF(pt.X - rad, pt.Y - rad, rad * 2f, rad * 2f);
+            using var spot = new GraphicsPath();
+            spot.AddEllipse(box);
+            Color mix = Mix(Color.White, tint, 0.28f);
+            using var brush = new PathGradientBrush(spot)
+            {
+                CenterPoint = pt,
+                CenterColor = Color.FromArgb(A(46 * amount), mix),
+                SurroundColors = new[] { Color.FromArgb(0, mix) },
+            };
+            brush.SetSigmaBellShape(0.85f, 1f);
+            g.FillPath(brush, spot);
+        }
+        finally
+        {
+            g.Restore(state);
+        }
     }
 
     /// <summary>
@@ -402,12 +439,14 @@ internal static class Theme
     }
 
     /// <summary>顶边那道细反光：中间偏左最亮，两头化开。</summary>
-    private static void Specular(Graphics g, RectangleF r, float radius, float amount)
+    private static void Specular(Graphics g, RectangleF r, float radius, float amount, float peak = 0.2f)
     {
         float inset = Math.Max(2f, radius * 0.85f);
         var line = new RectangleF(r.X + inset, r.Y + 1.1f, r.Width - inset * 2f, 1.1f);
         if (line.Width < 6f) return;
 
+        float p1 = Math.Clamp(peak, 0.12f, 0.80f);
+        float p2 = Math.Clamp(Math.Max(p1 + 0.12f, 0.74f), p1 + 0.05f, 0.92f);
         using var brush = new LinearGradientBrush(
             RectangleF.Inflate(line, 1f, 1f), Color.White, Color.White, LinearGradientMode.Horizontal);
         brush.InterpolationColors = new ColorBlend
@@ -415,11 +454,11 @@ internal static class Theme
             Colors = new[]
             {
                 Color.FromArgb(0, 255, 255, 255),
-                Color.FromArgb(A(118 * amount), 255, 255, 255),
-                Color.FromArgb(A(44 * amount), 255, 255, 255),
+                Color.FromArgb(A(122 * amount), 255, 255, 255),
+                Color.FromArgb(A(46 * amount), 255, 255, 255),
                 Color.FromArgb(0, 255, 255, 255),
             },
-            Positions = new[] { 0f, 0.2f, 0.74f, 1f },
+            Positions = new[] { 0f, p1, p2, 1f },
         };
         g.FillRectangle(brush, line);
     }

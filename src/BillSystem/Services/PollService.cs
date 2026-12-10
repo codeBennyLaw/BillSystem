@@ -1,4 +1,5 @@
 using BillSystem.Models;
+using Microsoft.Win32;
 
 namespace BillSystem.Services;
 
@@ -9,11 +10,12 @@ public sealed class PollStatus
     public DateTime? LastAttempt { get; init; }
     public string? Error { get; init; }
     public bool Busy { get; init; }
+    public int ConsecutiveFailures { get; init; }
 }
 
 /// <summary>
 /// 后台轮询：<b>每到整点和半点各查一次</b>，读数都记在那个整点那一格上。
-/// 半点查到的值跟这一格里已经有的不一样就顶替掉它，一样就什么都不做。
+/// 失败时采用指数退避（30 秒 → 1 分钟 → 2 分钟 → 5 分钟封顶），手动唤醒或系统从休眠恢复时立刻重置并查询。
 /// 事件都会切回创建它的线程（UI 线程）上抛，界面里直接用就行。
 /// </summary>
 public sealed class PollService : IDisposable
@@ -28,6 +30,8 @@ public sealed class PollService : IDisposable
 
     private readonly ReadingStore _store;
     private Task? _loop;
+    private int _disposed;
+    private int _failures;
 
     /// <summary>每次查询完成（成功或失败）都会触发。</summary>
     public event Action<PollStatus>? StatusChanged;
@@ -46,6 +50,7 @@ public sealed class PollService : IDisposable
         _store = store;
         _ui = SynchronizationContext.Current ?? new SynchronizationContext();
         Status = new PollStatus { Latest = store.Latest, LastSuccess = null };
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
     }
 
     public void Start() => _loop ??= Task.Run(LoopAsync);
@@ -53,28 +58,48 @@ public sealed class PollService : IDisposable
     /// <summary>立刻查一次（不等下一个整点 / 半点）。正查着的时候按下也不会丢，查完马上再来一次。</summary>
     public void Wake()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        Interlocked.Exchange(ref _failures, 0);
         try { _wake.Release(); }
         catch (SemaphoreFullException) { /* 已经有一个待处理的唤醒了 */ }
         catch (ObjectDisposedException) { /* 已经退出了 */ }
     }
 
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume) Wake();
+    }
+
     private async Task LoopAsync()
     {
-        while (!_cts.IsCancellationRequested)
+        CancellationToken ct = _cts.Token;
+        while (!ct.IsCancellationRequested)
         {
             bool ok = false;
-            if (await _once.WaitAsync(0).ConfigureAwait(false))
+            bool entered = false;
+            try
             {
-                try { ok = await QueryOnceAsync(_cts.Token).ConfigureAwait(false); }
-                finally { _once.Release(); }
+                entered = await _once.WaitAsync(0, ct).ConfigureAwait(false);
+                if (entered) ok = await QueryOnceAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (ObjectDisposedException) { return; }
+            finally
+            {
+                if (entered)
+                {
+                    try { _once.Release(); }
+                    catch (ObjectDisposedException) { }
+                }
             }
 
-            // 失败了就一分钟后再试，别傻等到下一个整点 / 半点
-            TimeSpan wait = ok ? NextDelay(DateTime.Now) : TimeSpan.FromMinutes(1);
+            TimeSpan wait = ok
+                ? NextDelay(DateTime.Now)
+                : RetryDelay(Volatile.Read(ref _failures));
 
-            try { await _wake.WaitAsync(wait, _cts.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { /* 退出 */ }
-            catch (ObjectDisposedException) { return; /* 退出时把信号量关了 */ }
+            try { await _wake.WaitAsync(wait, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+            catch (ObjectDisposedException) { return; }
         }
     }
 
@@ -91,6 +116,15 @@ public sealed class PollService : IDisposable
         return d < TimeSpan.FromMilliseconds(200) ? TimeSpan.FromMilliseconds(200) : d;
     }
 
+    /// <summary>连续失败时的退避间隔：30 秒 → 1 分钟 → 2 分钟 → 5 分钟封顶。</summary>
+    internal static TimeSpan RetryDelay(int consecutiveFailures) => consecutiveFailures switch
+    {
+        <= 1 => TimeSpan.FromSeconds(30),
+        2 => TimeSpan.FromMinutes(1),
+        3 => TimeSpan.FromMinutes(2),
+        _ => TimeSpan.FromMinutes(5),
+    };
+
     private async Task<bool> QueryOnceAsync(CancellationToken ct)
     {
         Status = new PollStatus
@@ -100,6 +134,7 @@ public sealed class PollService : IDisposable
             LastAttempt = Status.LastAttempt,
             Error = Status.Error,
             Busy = true,
+            ConsecutiveFailures = Volatile.Read(ref _failures),
         };
         Raise();
 
@@ -107,6 +142,7 @@ public sealed class PollService : IDisposable
         {
             Reading r = await _api.QueryAsync(_store.Building, _store.Room, ct).ConfigureAwait(false);
             bool isNew = _store.TryAdd(r);
+            Interlocked.Exchange(ref _failures, 0);
 
             Status = new PollStatus
             {
@@ -115,9 +151,11 @@ public sealed class PollService : IDisposable
                 LastAttempt = DateTime.Now,
                 Error = null,
                 Busy = false,
+                ConsecutiveFailures = 0,
             };
             Raise();
-            if (isNew) _ui.Post(_ => NewReading?.Invoke(r), null);
+            if (isNew && Volatile.Read(ref _disposed) == 0)
+                _ui.Post(_ => NewReading?.Invoke(r), null);
             return true;
         }
         catch (OperationCanceledException)
@@ -126,6 +164,7 @@ public sealed class PollService : IDisposable
         }
         catch (Exception ex)
         {
+            int fails = Interlocked.Increment(ref _failures);
             Status = new PollStatus
             {
                 Latest = Status.Latest ?? _store.Latest,
@@ -133,6 +172,7 @@ public sealed class PollService : IDisposable
                 LastAttempt = DateTime.Now,
                 Error = ex.Message,
                 Busy = false,
+                ConsecutiveFailures = fails,
             };
             Raise();
             return false;
@@ -141,15 +181,19 @@ public sealed class PollService : IDisposable
 
     private void Raise()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         PollStatus s = Status;
         _ui.Post(_ => StatusChanged?.Invoke(s), null);
     }
 
     public void Dispose()
     {
-        _cts.Cancel();
-        _wake.Dispose();
-        _once.Dispose();
-        _cts.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        try { _cts.Cancel(); } catch { }
+        try { _loop?.Wait(400); } catch { }
+        try { _wake.Dispose(); } catch { }
+        try { _once.Dispose(); } catch { }
+        try { _cts.Dispose(); } catch { }
     }
 }

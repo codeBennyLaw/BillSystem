@@ -8,7 +8,12 @@ namespace BillSystem.Services;
 /// </summary>
 public sealed class DormSession : IDisposable
 {
-    private bool _syncing;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly object _summaryGate = new();
+    private int _syncing;
+    private long _summaryVersion = -1;
+    private long _summaryMinute = -1;
+    private Summary? _summaryCache;
 
     public Dorm Dorm { get; }
     public ReadingStore Readings { get; }
@@ -29,17 +34,39 @@ public sealed class DormSession : IDisposable
         Poll = new PollService(api, Readings);
     }
 
-    public Summary Summarize() => UsageAggregator.Summarize(Readings.Snapshot(), DateTime.Now);
+    /// <summary>
+    /// 汇总卡片数据：同一读数版本且在同一分钟内复用缓存，避免高频重绘反复全量聚合。
+    /// </summary>
+    public Summary Summarize() => Summarize(DateTime.Now);
+
+    public Summary Summarize(DateTime now)
+    {
+        long ver = Readings.Version;
+        long minute = now.Ticks / TimeSpan.TicksPerMinute;
+        lock (_summaryGate)
+        {
+            if (_summaryCache is not null && _summaryVersion == ver && _summaryMinute == minute)
+                return _summaryCache;
+        }
+
+        Summary fresh = UsageAggregator.Summarize(Readings.Snapshot(), now);
+        lock (_summaryGate)
+        {
+            _summaryVersion = ver;
+            _summaryMinute = minute;
+            _summaryCache = fresh;
+        }
+        return fresh;
+    }
 
     /// <summary>把学校那边的充值记录合并到本地一份，返回新增或有变动的条数。同一时间只跑一次。</summary>
     public async Task<int> SyncRechargesAsync(RechargeApi api)
     {
-        if (_syncing) return 0;
-        _syncing = true;
+        if (Interlocked.CompareExchange(ref _syncing, 1, 0) != 0) return 0;
         try
         {
             List<RechargeRecord> list =
-                await api.QueryHistoryAsync(Dorm.Building, Dorm.Room).ConfigureAwait(true);
+                await api.QueryHistoryAsync(Dorm.Building, Dorm.Room, ct: _cts.Token).ConfigureAwait(true);
             return Recharges.Merge(list);
         }
         catch (Exception)
@@ -48,9 +75,14 @@ public sealed class DormSession : IDisposable
         }
         finally
         {
-            _syncing = false;
+            Interlocked.Exchange(ref _syncing, 0);
         }
     }
 
-    public void Dispose() => Poll.Dispose();
+    public void Dispose()
+    {
+        try { _cts.Cancel(); } catch { }
+        Poll.Dispose();
+        try { _cts.Dispose(); } catch { }
+    }
 }

@@ -137,7 +137,7 @@ internal static class DevShot
         foreach ((int page, string name) in new[]
                  {
                      (0, "settings-dorms"), (1, "settings-alert"),
-                     (2, "settings-widget"), (3, "settings-data"),
+                     (2, "settings-widget"), (3, "settings-data"), (4, "settings-about"),
                  })
         {
             dlg.DevShowPage(page);

@@ -11,20 +11,24 @@ internal sealed class RecordList : Control, IWheelScroll
 {
     private const int RowH = 34;
     private const int HeadH = 26;
+    private const int BottomInset = 6;
 
     private List<RechargeRecord> _items = new();
     private double _scroll;     // 已经滚过去多少像素（目标值）
     private int _hover = -1;
+    private bool _trackHot, _dragging;
+    private float _thumbOffset;
 
     private readonly Anim _hoverA, _scrollA;
 
     public RecordList()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
-                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         _hoverA = new Anim(this, 0, 120);
         _scrollA = new Anim(this, 0, 180);
         BackColor = Theme.Bg;
+        TabStop = false;
     }
 
     protected override void OnCreateControl()
@@ -32,37 +36,99 @@ internal sealed class RecordList : Control, IWheelScroll
         base.OnCreateControl();
         AccessibleRole = AccessibleRole.List;
         AccessibleName = "充值记录";
+        AccessibleDescription = "滚轮、拖动滚动条或上下键查看记录";
     }
 
-    public void SetItems(List<RechargeRecord> items)
+    public void SetItems(List<RechargeRecord> items, bool reset = false)
     {
+        if (reset)
+        {
+            EndDrag();
+            _scroll = 0;
+        }
+        else if (_scroll > 0 && _items.Count > 0)
+        {
+            // 新纪录插到顶部时，保留眼下正在看的订单。
+            int first = Math.Min((int)(_scroll / RowH), _items.Count - 1);
+            string code = _items[first].OrderCode;
+            int next = items.FindIndex(r => r.OrderCode == code);
+            if (next >= 0) _scroll += (next - first) * RowH;
+        }
+
         _items = items;
-        _scroll = 0;
-        _scrollA.Set(0);   // 换了一整份内容，滑一下反而怪
         _hover = -1;
-        Invalidate();
+        ClampScroll();
     }
 
     private int ContentH => _items.Count * RowH;
 
-    private int MaxScroll => Math.Max(0, ContentH - (Height - HeadH - 2));
+    public static int FitHeight(int available)
+        => HeadH + BottomInset + Math.Max(1, (available - HeadH - BottomInset) / RowH) * RowH;
+
+    private int ViewportH => Math.Max(1, Height - HeadH - BottomInset);
+
+    private int MaxScroll => Math.Max(0, ContentH - ViewportH);
 
     /// <summary>画出来的位置（动画中的中间值），命中判定也用它，跟眼睛看到的对得上。</summary>
     private int Shown => (int)Math.Round(_scrollA.Value);
 
+    private ScrollTrack Track => new(new Rectangle(Width - 24, HeadH + 4, 20, Math.Max(1, ViewportH - 8)),
+        false, (double)ViewportH / Math.Max(ViewportH, ContentH), _scrollA.Value / Math.Max(1, MaxScroll));
+
     /// <summary>滚轮上下滑，一下走两行。滚轮是 <see cref="Wheel"/> 按鼠标位置派过来的。</summary>
     public void ScrollByWheel(int delta)
     {
-        if (MaxScroll <= 0) return;
-        double before = _scroll;
-        _scroll = Math.Clamp(_scroll - delta / 120.0 * RowH * 2, 0, MaxScroll);
-        if (Math.Abs(_scroll - before) > 0.01) _scrollA.To(_scroll);
+        if (MaxScroll <= 0 || _dragging) return;
+        SetScroll(_scroll - delta / 120.0 * RowH * 2, false);
+    }
+
+    private void SetScroll(double value, bool instant)
+    {
+        _scroll = Math.Clamp(value, 0, MaxScroll);
+        if (instant)
+        {
+            _scrollA.Set(_scroll);
+            Invalidate();
+        }
+        else _scrollA.To(_scroll);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left || MaxScroll <= 0) return;
+
+        Focus();
+        ScrollTrack track = Track;
+        if (!track.Contains(e.Location)) return;
+        _thumbOffset = track.GrabOffset(e.Location, out bool onThumb);
+        _dragging = _trackHot = true;
+        _hover = -1;
+        Cursor = Cursors.SizeNS;
+        Capture = true;
+        SetScroll(onThumb ? _scrollA.Value : track.PositionAt(e.Location, _thumbOffset) * MaxScroll, true);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        int h = e.Y < HeadH ? -1 : (e.Y - HeadH + Shown) / RowH;
+        if (_dragging) DragTo(e.Location);
+        else UpdatePointer(e.Location);
+    }
+
+    private void DragTo(Point p) => SetScroll(Track.PositionAt(p, _thumbOffset) * MaxScroll, true);
+
+    private void UpdatePointer(Point p)
+    {
+        bool hot = MaxScroll > 0 && Track.Contains(p);
+        if (_trackHot != hot)
+        {
+            _trackHot = hot;
+            Cursor = hot ? Cursors.SizeNS : Cursors.Default;
+            Invalidate();
+        }
+        int h = hot || !ClientRectangle.Contains(p) || p.Y < HeadH || p.Y >= HeadH + ViewportH
+            ? -1 : (p.Y - HeadH + Shown) / RowH;
         if (h >= _items.Count) h = -1;
         if (h == _hover) return;
         _hover = h;
@@ -73,17 +139,87 @@ internal sealed class RecordList : Control, IWheelScroll
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hover == -1) return;
-        _hover = -1;
-        _hoverA.To(0);
+        if (!_dragging) UpdatePointer(new Point(-1, -1));
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button != MouseButtons.Left || !_dragging) return;
+        DragTo(e.Location);
+        EndDrag();
+        UpdatePointer(e.Location);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture && _dragging)
+        {
+            EndDrag();
+            UpdatePointer(PointToClient(MousePosition));
+        }
+    }
+
+    private void EndDrag()
+    {
+        if (!_dragging) return;
+        _dragging = false;
+        Capture = false;
         Invalidate();
+    }
+
+    protected override bool IsInputKey(Keys keyData)
+        => keyData is Keys.Up or Keys.Down or Keys.PageUp or Keys.PageDown or Keys.Home or Keys.End
+           || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (MaxScroll <= 0 || _dragging) return;
+        double? target = e.KeyCode switch
+        {
+            Keys.Up => _scroll - RowH,
+            Keys.Down => _scroll + RowH,
+            Keys.PageUp => _scroll - ViewportH,
+            Keys.PageDown => _scroll + ViewportH,
+            Keys.Home => 0,
+            Keys.End => MaxScroll,
+            _ => null,
+        };
+        if (target is not { } value) return;
+        e.SuppressKeyPress = true;
+        SetScroll(value, false);
+    }
+
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible) return;
+        EndDrag();
+        UpdatePointer(new Point(-1, -1));
     }
 
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
-        _scroll = Math.Clamp(_scroll, 0, MaxScroll);
-        _scrollA.Set(_scroll);
+        ClampScroll();
+    }
+
+    private void ClampScroll()
+    {
+        TabStop = MaxScroll > 0;
+        if (!TabStop)
+        {
+            EndDrag();
+            _trackHot = false;
+            Cursor = Cursors.Default;
+        }
+        SetScroll(_scroll, true);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -95,9 +231,10 @@ internal sealed class RecordList : Control, IWheelScroll
 
         RectangleF card = Theme.Inner(this);
         Theme.Glass(g, card, 14f, 0.05f);
+        if (Focused && ShowFocusCues) Theme.FocusRing(g, card, 14f, 0.75f);
 
         // 四列：时间 / 金额 / 方式 / 状态。金额那列要装"30 元 · 45.0 度"两个数，留宽一点
-        int x0 = 14, x3 = Width - 14;
+        int x0 = 14, x3 = Width - 26;
         int cAmount = x0 + Math.Max(120, (int)((x3 - x0) * 0.34));
         int cMethod = cAmount + 150;
         int cState = Math.Max(cMethod + 70, x3 - 66);
@@ -119,11 +256,11 @@ internal sealed class RecordList : Control, IWheelScroll
         }
 
         g.SetClip(new Rectangle((int)card.X + 1, HeadH + 1,
-            Math.Max(1, (int)card.Width - 2), Math.Max(1, Height - HeadH - 2 - (int)Theme.Bleed)));
+            Math.Max(1, (int)card.Width - 2), Math.Max(1, ViewportH - 1)));
 
         int shown = Shown;
         int first = Math.Max(0, shown / RowH);
-        int last = Math.Min(_items.Count - 1, (shown + Height - HeadH) / RowH);
+        int last = Math.Min(_items.Count - 1, (shown + ViewportH - 1) / RowH);
         for (int i = first; i <= last; i++)
         {
             RechargeRecord r = _items[i];
@@ -158,16 +295,7 @@ internal sealed class RecordList : Control, IWheelScroll
 
         g.ResetClip();
 
-        // 内容超出一屏才画那根细滚动条
-        if (MaxScroll > 0)
-        {
-            int trackTop = HeadH + 4, trackH = Height - HeadH - 8;
-            int thumbH = Math.Max(24, (int)((long)trackH * trackH / Math.Max(1, ContentH)));
-            int thumbY = trackTop + (int)((trackH - thumbH) * (Shown / (double)MaxScroll));
-            using var sb = new SolidBrush(Color.FromArgb(64, 255, 255, 255));
-            using GraphicsPath tp = Theme.RoundedRect(new RectangleF(Width - 9, thumbY, 3, thumbH), 1.5f);
-            g.FillPath(sb, tp);
-        }
+        if (MaxScroll > 0) Track.Draw(g, _trackHot, _dragging);
     }
 
     private void Head(Graphics g, string text, int x, int w, bool right = false)

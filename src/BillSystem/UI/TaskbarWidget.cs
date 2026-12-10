@@ -6,7 +6,7 @@ using BillSystem.Services;
 namespace BillSystem.UI;
 
 /// <summary>
-/// 任务栏最左侧那一条：紧凑的两行读数（剩余电量 / 抄表时间，可选今日 / 日均）。
+/// 贴在任务栏上的紧凑读数（剩余电量 / 抄表时间，可选今日 / 日均）。
 /// <b>只有字，没有底</b>——窗口是分层窗口（<c>WS_EX_LAYERED</c>），画面存在 DWM 那边，
 /// 别的窗口在上面画都擦不掉，所以不会"闪一下没了、切个窗口才回来"。
 /// 又把自己认到 <c>Shell_TrayWnd</c> 名下（owner），任务栏被抬到最前时它跟着一起上来；
@@ -25,7 +25,10 @@ internal sealed class TaskbarWidget : Form
     private int _buried;      // 连续几拍发现自己被埋着
     private bool _away;       // 正让开：任务栏自动隐藏了，或者前台是全屏窗口
     private bool _frozen;
-    private int _desiredWidth = 150;
+    private TaskbarEdge _edge = TaskbarEdge.Bottom;
+    private Size _desiredSize = new(150, 40);
+    private bool _measureDirty = true;
+    private double? _previewPosition;
     private int _lastHeight;
     private Font? _fontValue, _fontLabel;
     private Bitmap? _surface;
@@ -146,10 +149,26 @@ internal sealed class TaskbarWidget : Form
     public void ApplyConfig(AppConfig cfg)
     {
         _cfg = cfg;
-        Measure();
+        _measureDirty = true;
         Reposition();
         Raise();
         Render();
+    }
+
+    public double PositionFor(AppConfig cfg)
+    {
+        if (cfg.WidgetPosition is { } position) return position;
+        int travel = PlacementTravel;
+        return travel > 0 ? Math.Clamp(cfg.WidgetOffsetX / (double)travel, 0, 1) : 0;
+    }
+
+    public int PlacementTravel => Win32.TryGetTaskbar(out var bar) ? bar.Travel(_desiredSize) : 0;
+
+    public void PreviewPosition(double? position)
+    {
+        if (_previewPosition == position) return;
+        _previewPosition = position;
+        Reposition();
     }
 
     public void SetDorm(Dorm? dorm) => _dorm = dorm;
@@ -161,7 +180,7 @@ internal sealed class TaskbarWidget : Form
         _lastHeight = height;
         BuildFonts(height);
         Measure();
-        SetBounds(Left, Top, _desiredWidth, height);
+        SetBounds(Left, Top, _desiredSize.Width, height);
     }
 
     /// <summary>开发出图用：把组件自己那张悬停卡拿去画，免得出图时另抄一份内容。</summary>
@@ -262,66 +281,50 @@ internal sealed class TaskbarWidget : Form
 
     private void Reposition()
     {
-        if (_frozen) return;
+        if (_frozen || !Visible || !IsHandleCreated) return;
 
-        if (!Win32.TryGetTaskbar(out IntPtr bar, out RECT live, out RECT docked, out TaskbarEdge edge))
-            return;
-
-        _taskbar = bar;
-        bool vertical = edge is TaskbarEdge.Left or TaskbarEdge.Right;
-
-        int barW = live.Width, barH = live.Height;
-        if (barW <= 0 || barH <= 0) return;
-
-        // 高度按停靠尺寸算，这样自动隐藏缩成一条的时候字号不会跟着跳
-        int dockH = vertical ? docked.Width : docked.Height;
-        int refH = Math.Max(vertical ? barW : barH, dockH);
-        int h = vertical
-            ? Math.Clamp(refH >= 96 ? 40 : refH - 8, 18, 56)
-            : Math.Clamp(refH - 4, 18, 64);
-
-        if (h != _lastHeight)
-        {
-            _lastHeight = h;
-            BuildFonts(h);
-            Measure();
-        }
-
-        int w = Math.Min(_desiredWidth, Math.Max(60, (vertical ? Math.Max(barW, docked.Width) : barW) - 8));
-
-        int x, y;
-        if (vertical)
-        {
-            // 竖着的任务栏就放最上面居中
-            x = live.Left + Math.Max(0, (barW - w) / 2);
-            y = live.Top + _cfg.WidgetOffsetX;
-        }
-        else
-        {
-            x = live.Left + _cfg.WidgetOffsetX;
-            y = live.Top + Math.Max(0, (barH - h) / 2);
-        }
-
-        // 任务栏缩成一条（自动隐藏）或者前台全屏了，就整个挪到屏幕外，等它回来再回来
-        bool hidden = (vertical ? barW : barH) * 2 < dockH;
-        _away = hidden || FullscreenAhead();
+        _away = !Win32.TryGetTaskbar(out var bar) || bar.Hidden || FullscreenAhead();
         if (_away)
         {
-            (x, y) = edge switch
-            {
-                TaskbarEdge.Top => (x, live.Top - h - 2),
-                TaskbarEdge.Left => (live.Left - w - 2, y),
-                TaskbarEdge.Right => (live.Right + 2, y),
-                _ => (x, live.Bottom + 2),
-            };
+            // 移到整个虚拟桌面之外，避免滑进相邻屏幕。
+            Rectangle desktop = SystemInformation.VirtualScreen;
+            MoveTo(new Rectangle(desktop.Left - Width - 2, desktop.Top, Width, Height));
+            return;
         }
 
+        int fontHeight = bar.Vertical ? Math.Clamp(bar.Thickness, 24, 54)
+            : Math.Min(bar.Thickness, Math.Clamp(bar.Thickness - 4, 18, 64));
+        bool orientationChanged = bar.Vertical != IsVertical;
+        bool layoutChanged = orientationChanged || fontHeight != _lastHeight;
+        _edge = bar.Edge;
+        if (layoutChanged)
+        {
+            _lastHeight = fontHeight;
+            BuildFonts(fontHeight);
+        }
+        if (layoutChanged || _measureDirty)
+        {
+            Measure();
+            _measureDirty = false;
+        }
+
+        Rectangle want = bar.PlaceWidget(_desiredSize, _previewPosition ?? _cfg.WidgetPosition, _cfg.WidgetOffsetX);
+        bool sameSize = want.Size == Size;
+        MoveTo(want);
+        if (layoutChanged && sameSize) Render();
+    }
+
+    private bool IsVertical => _edge is TaskbarEdge.Left or TaskbarEdge.Right;
+
+    private void MoveTo(Rectangle want)
+    {
         // 真实位置已经对了就别动窗口：白动一次 SetWindowPos 就是闪一下，还会打断鼠标悬停
-        var want = new Rectangle(x, y, w, h);
         if (want == ScreenRect()) return;
 
+        _tip.HideTip();
+        _hoverSince = null;
         Win32.SetWindowPos(Handle, _away ? Win32.HWND_TOP : Win32.HWND_TOPMOST,
-            x, y, w, h, Win32.SWP_NOACTIVATE);
+            want.X, want.Y, want.Width, want.Height, Win32.SWP_NOACTIVATE);
     }
 
     public void UpdateData(PollStatus status, Summary? summary)
@@ -351,9 +354,9 @@ internal sealed class TaskbarWidget : Form
         if (_error is not null) _tipRows.Add(new("", $"更新失败：{_error}", Theme.Bad));
 
         _tip.SetContent(_tipTitle, _tipRows);
-        if (_tip.Visible && IsHandleCreated) _tip.ShowNear(ScreenRect());
+        if (_tip.Visible && IsHandleCreated) _tip.ShowNear(ScreenRect(), _edge);
 
-        Measure();
+        _measureDirty = true;
         Reposition();
         Render();
     }
@@ -392,7 +395,7 @@ internal sealed class TaskbarWidget : Form
         if (!_tip.Visible && (DateTime.UtcNow - _hoverSince.Value).TotalMilliseconds >= 260)
         {
             _tip.SetContent(_tipTitle, _tipRows);
-            _tip.ShowNear(rc);
+            _tip.ShowNear(rc, _edge);
         }
     }
 
@@ -486,20 +489,47 @@ internal sealed class TaskbarWidget : Form
     private int CellWidth(Cell c) =>
         MeasureL(c.Label) + 5 + MeasureV(c.Value) + (c.Unit.Length > 0 ? 2 + MeasureL(c.Unit) : 0);
 
+    private int LineHeight => (int)Math.Ceiling(Math.Max(_fontValue!.GetHeight(Ruler), _fontLabel!.GetHeight(Ruler)));
+
+    private IEnumerable<(string Text, bool Value, Color Color)> VerticalLines()
+    {
+        yield return ("剩余", false, SubColor);
+        yield return (_remaining is { } r ? $"{r:0.00} 度" : "--", true, RemainColor);
+        if (_meterTime is { } time)
+        {
+            yield return (time.ToString("MM-dd"), false, SubColor);
+            yield return (time.ToString("HH:mm"), true, MainColor);
+        }
+        if (Column2() is { } extra)
+        {
+            foreach (Cell cell in extra)
+            {
+                yield return (cell.Label, false, SubColor);
+                yield return (cell.Value, true, cell.Color);
+            }
+        }
+    }
+
     private void Measure()
     {
         int h = _lastHeight > 0 ? _lastHeight : 40;
         if (_fontValue is null || _fontLabel is null) BuildFonts(h);
 
-        if (h >= 30)
+        if (IsVertical)
+        {
+            var lines = VerticalLines().ToArray();
+            int width = lines.Max(row => row.Value ? MeasureV(row.Text) : MeasureL(row.Text)) + 12;
+            _desiredSize = new Size(width, 12 + lines.Length * (LineHeight + RowGap));
+        }
+        else if (h >= 30)
         {
             int w = PadX * 2 + Column1().Max(CellWidth);
             if (Column2() is { } c2) w += ColGap + c2.Max(CellWidth);
-            _desiredWidth = w + 4; // 左边那条竖色块
+            _desiredSize = new Size(w + 4, h);
         }
         else
         {
-            _desiredWidth = PadX * 2 + MeasureV(OneLineText) + 4;
+            _desiredSize = new Size(PadX * 2 + MeasureV(OneLineText) + 4, h);
         }
     }
 
@@ -564,6 +594,12 @@ internal sealed class TaskbarWidget : Form
 
         if (_fontValue is null || _fontLabel is null) BuildFonts(Math.Max(18, h));
 
+        if (IsVertical)
+        {
+            DrawVertical(g, w, h);
+            return;
+        }
+
         // 最左边一条细色块：电量见底就是红的
         using (var bar = new SolidBrush(RemainColor))
         using (var path = Theme.RoundedRect(new RectangleF(1, h * 0.22f, 2.5f, h * 0.56f), 1.25f))
@@ -572,7 +608,7 @@ internal sealed class TaskbarWidget : Form
         float x = PadX;
         if (h >= 30)
         {
-            int lineH = (int)Math.Ceiling(Math.Max(_fontValue!.GetHeight(g), _fontLabel!.GetHeight(g)));
+            int lineH = LineHeight;
             float top = Math.Max(0f, (h - (lineH * 2 + RowGap)) / 2f);
 
             List<Cell> c1 = Column1();
@@ -594,6 +630,27 @@ internal sealed class TaskbarWidget : Form
         if (_error is not null || _busy)
             using (var dot = new SolidBrush(_error is not null ? Theme.Bad : AccentColor))
                 g.FillEllipse(dot, w - 7, 3, 4, 4);
+    }
+
+    private void DrawVertical(Graphics g, int w, int h)
+    {
+        int y = 6, lineH = LineHeight;
+        int maxWidth = Math.Max(1, w - 6);
+        foreach (var row in VerticalLines())
+        {
+            if (y + lineH > h) break;
+            Font font = row.Value ? _fontValue! : _fontLabel!;
+            int width = Wide(row.Text, font);
+            using Font? smaller = width > maxWidth
+                ? new Font(font.FontFamily, font.Size * maxWidth / width, font.Style, GraphicsUnit.Pixel)
+                : null;
+            float x = (w - Math.Min(width, maxWidth)) / 2f;
+            Glyph(g, row.Text, smaller ?? font, new RectangleF(x, y, maxWidth, lineH), row.Color);
+            y += lineH + RowGap;
+        }
+        if (_error is not null || _busy)
+            using (var dot = new SolidBrush(_error is not null ? Theme.Bad : AccentColor))
+                g.FillEllipse(dot, w - 6, 2, 4, 4);
     }
 
     private void DrawCell(Graphics g, Cell c, float x, float top, int lineH)

@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BillSystem.Models;
 using BillSystem.Services;
+using BillSystem.Shared;
 
 namespace BillSystem.Dev;
 
@@ -340,6 +341,9 @@ internal static class SelfTest
         CheckMail(Check, UsageAggregator.Summarize(readings, t0.AddHours(30)));
 
         QrSelfTest.Run(Check);
+        CheckVersion(Check);
+        CheckBackend(Check);
+        CheckInstallAndUpdate(Check);
 
         log.AppendLine();
         log.AppendLine(failed == 0 ? "全部通过" : $"{failed} 项失败");
@@ -353,6 +357,77 @@ internal static class SelfTest
     /// 仓库的整点语义：同一个整点写第二次是覆盖（值变了才返回 true，半点那一次走的就是这条路），
     /// 老数据没有 SlotTime 时按采集时间折算成整点补上。用一对假房号，跑完删文件。
     /// </summary>
+    private static void CheckVersion(Action<string, bool, string> check)
+    {
+        check("当前版本号为 2.0.0", AppVersion.Current == "2.0.0", AppVersion.Current);
+        check("标准三段版本解析", AppVersion.TryParse("2.0.0", out SemVer v200) && v200.Normalized == "2.0.0", v200.Normalized);
+        check("兼容旧版 vx.y 标签", AppVersion.TryParse("v1.2", out SemVer v12) && v12.Normalized == "1.2.0", v12.Normalized);
+        check("2.0.0 高于旧版 v1.2", AppVersion.IsNewer("2.0.0", "v1.2"), "");
+        check("2.0.1 高于 2.0.0", AppVersion.IsNewer("2.0.1", "2.0.0"), "");
+        check("2.0.0 不低于 2.0.0", !AppVersion.IsNewer("2.0.0", "2.0.0"), "");
+        check("正式版高于同号预发布版", AppVersion.IsNewer("2.0.0", "2.0.0-rc.1") && !AppVersion.IsNewer("2.0.0-rc.1", "2.0.0"), "");
+        check("非法版本字符串返回 false", !AppVersion.TryParse("abc", out _), "");
+    }
+
+    private static void CheckBackend(Action<string, bool, string> check)
+    {
+        check("轮询失败 1 次退避 30 秒", PollService.RetryDelay(1) == TimeSpan.FromSeconds(30), PollService.RetryDelay(1).ToString());
+        check("轮询失败 2 次退避 1 分钟", PollService.RetryDelay(2) == TimeSpan.FromMinutes(1), PollService.RetryDelay(2).ToString());
+        check("轮询失败 3 次退避 2 分钟", PollService.RetryDelay(3) == TimeSpan.FromMinutes(2), PollService.RetryDelay(3).ToString());
+        check("轮询失败 5 次封顶 5 分钟", PollService.RetryDelay(5) == TimeSpan.FromMinutes(5), PollService.RetryDelay(5).ToString());
+
+        // 原子配置持久化与 .bak 损坏恢复
+        var cfg = new AppConfig();
+        cfg.Dorms.Add(new Dorm(43, 422));
+        cfg.CurrentDorm = "B43-R422";
+        cfg.Save();
+        // 第二次保存生成 .bak
+        cfg.WidgetOffsetX = 12;
+        cfg.Save();
+        check("配置原子保存且生成备份", File.Exists(AppConfig.ConfigPath) && File.Exists(AppConfig.BackupConfigPath), "");
+
+        // 破坏主配置文件后，应自动从备份恢复
+        File.WriteAllText(AppConfig.ConfigPath, "{ corrupted json");
+        AppConfig recovered = AppConfig.Load();
+        check("主配置损坏时从备份恢复宿舍列表", recovered.Dorms.Count == 1 && recovered.Dorms[0].Key == "B43-R422",
+            recovered.Dorms.Count.ToString());
+    }
+
+    private static void CheckInstallAndUpdate(Action<string, bool, string> check)
+    {
+        string? p1 = InstallLocator.ParseExecutablePathFromCommand("\"D:\\Apps\\BillSystem\\BillSystem.exe\" --tray");
+        check("解析带引号的自启命令", p1 == @"D:\Apps\BillSystem\BillSystem.exe", p1 ?? "null");
+
+        string? p2 = InstallLocator.ParseExecutablePathFromCommand(@"C:\Tools\BillSystem.exe --tray");
+        check("解析无引号的自启命令", p2 == @"C:\Tools\BillSystem.exe", p2 ?? "null");
+
+        string legacyDir = Path.Combine(AppConfig.DataDir, "legacy-sim");
+        Directory.CreateDirectory(Path.Combine(legacyDir, "data"));
+        File.WriteAllText(Path.Combine(legacyDir, "data", "config.json"), "{}");
+
+        DetectedInstall? hit = InstallLocator.DetectExisting(legacyDir);
+        check("兼容识别旧版安装目录", hit is not null && InstallLocator.PathsEqual(hit.Directory, legacyDir) && hit.HasData,
+            hit?.Directory ?? "null");
+
+        var assets = new List<ReleaseAsset>
+        {
+            new("BillSystem-portable.zip", "https://example.invalid/a.zip", 1000),
+            new("BillSystem-Setup-2.1.0.exe", "https://example.invalid/b.exe", 2000, new string('a', 64)),
+        };
+        ReleaseAsset? picked = UpdateService.SelectInstallerAsset(assets);
+        check("优先挑选 Setup 安装包", picked?.Name == "BillSystem-Setup-2.1.0.exe", picked?.Name ?? "null");
+
+        string sampleJson = "{\"tag_name\":\"2.1.0\",\"name\":\"宿舍电费助手 2.1.0\",\"body\":\"优化更新体验\",\"assets\":[{\"name\":\"BillSystem-Setup-2.1.0.exe\",\"browser_download_url\":\"https://example.invalid/b.exe\",\"size\":2000,\"digest\":\"sha256:" + new string('a', 64) + "\"}]}";
+        ReleaseInfo rel = UpdateService.ParseReleaseJson(sampleJson, "2.0.0");
+        check("解析 Release 版本号并识别有更新", rel.Version == "2.1.0" && rel.HasUpdate, rel.Version);
+        check("提取附件 SHA-256 摘要", rel.InstallerAsset?.Sha256Digest?.Length == 64,
+            rel.InstallerAsset?.Sha256Digest ?? "null");
+
+        string oldJson = "{\"tag_name\":\"v1.2\",\"assets\":[{\"name\":\"BillSystem.zip\",\"browser_download_url\":\"https://example.invalid/old.zip\",\"size\":100}]}";
+        ReleaseInfo oldRel = UpdateService.ParseReleaseJson(oldJson, "2.0.0");
+        check("旧版 v1.2 不高于 2.0.0 且无 exe 安装包", !oldRel.HasUpdate && oldRel.InstallerAsset is null, oldRel.Version);
+    }
+
     private static void CheckStore(Action<string, bool, string> check)
     {
         string path = Path.Combine(AppConfig.DataDir, "readings-B997-R9997.jsonl");
