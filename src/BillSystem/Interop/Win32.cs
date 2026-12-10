@@ -35,6 +35,53 @@ internal enum TaskbarEdge
     Bottom = 3,
 }
 
+internal readonly record struct TaskbarPlacement(Rectangle Bounds, TaskbarEdge Edge, bool Hidden)
+{
+    public bool Vertical => Edge is TaskbarEdge.Left or TaskbarEdge.Right;
+    public int Thickness => Vertical ? Bounds.Width : Bounds.Height;
+
+    public static TaskbarPlacement FromWindow(Rectangle live, Rectangle screen, Rectangle docked)
+    {
+        TaskbarEdge edge = FindEdge(live, screen);
+        bool vertical = edge is TaskbarEdge.Left or TaskbarEdge.Right;
+        Rectangle visible = Rectangle.Intersect(live, screen);
+        int thickness = vertical ? visible.Width : visible.Height;
+        int full = vertical ? live.Width : live.Height;
+
+        Rectangle dock = Rectangle.Intersect(docked, screen);
+        if (dock.Width > 0 && dock.Height > 0 && FindEdge(dock, screen) == edge)
+            full = Math.Max(full, vertical ? dock.Width : dock.Height);
+
+        return new TaskbarPlacement(visible, edge, thickness <= 8 || thickness * 2 < full);
+    }
+
+    // 实时窗口能反映换边和滑入/滑出，Shell 的停靠信息可能还停留在旧位置。
+    private static TaskbarEdge FindEdge(Rectangle bar, Rectangle screen)
+    {
+        if (bar.Width >= bar.Height)
+            return Math.Abs(bar.Top - screen.Top) <= Math.Abs(bar.Bottom - screen.Bottom)
+                ? TaskbarEdge.Top : TaskbarEdge.Bottom;
+        return Math.Abs(bar.Left - screen.Left) <= Math.Abs(bar.Right - screen.Right)
+            ? TaskbarEdge.Left : TaskbarEdge.Right;
+    }
+
+    public int Travel(Size widget)
+        => Math.Max(0, Vertical ? Bounds.Height - widget.Height : Bounds.Width - widget.Width);
+
+    public Rectangle PlaceWidget(Size widget, double? position, int legacyOffset)
+    {
+        int w = Math.Min(widget.Width, Bounds.Width);
+        int h = Math.Min(widget.Height, Bounds.Height);
+        int travel = Travel(widget);
+        int offset = position is { } ratio
+            ? (int)Math.Round(travel * Math.Clamp(ratio, 0, 1))
+            : Math.Clamp(legacyOffset, 0, travel);
+        return Vertical
+            ? new Rectangle(Bounds.Left + (Bounds.Width - w) / 2, Bounds.Top + offset, w, h)
+            : new Rectangle(Bounds.Left + offset, Bounds.Top + (Bounds.Height - h) / 2, w, h);
+    }
+}
+
 internal static class Win32
 {
     /// <summary>窗口的"主人"（owner）。系统始终把窗口画在它 owner 的上面。</summary>
@@ -279,46 +326,22 @@ internal static class Win32
     /// <summary>主任务栏窗口（Win10/Win11 都是 Shell_TrayWnd）。</summary>
     public static IntPtr FindTaskbar() => FindWindow("Shell_TrayWnd", null);
 
-    /// <summary>任务栏在屏幕上的位置和停靠边。失败时返回 false。</summary>
-    private static bool TryGetTaskbarPos(out RECT rect, out TaskbarEdge edge)
+    /// <summary>取任务栏窗口实际露在屏幕内的范围，停靠尺寸用来辅助判断自动隐藏。</summary>
+    public static bool TryGetTaskbar(out TaskbarPlacement placement)
     {
-        var data = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>() };
-        if (SHAppBarMessage(ABM_GETTASKBARPOS, ref data) != IntPtr.Zero)
+        IntPtr hwnd = FindTaskbar();
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT live) || live.Width <= 0 || live.Height <= 0)
         {
-            rect = data.rc;
-            edge = (TaskbarEdge)data.uEdge;
-            return true;
-        }
-
-        IntPtr tb = FindTaskbar();
-        if (tb != IntPtr.Zero && GetWindowRect(tb, out rect))
-        {
-            edge = rect.Width >= rect.Height ? TaskbarEdge.Bottom : TaskbarEdge.Left;
-            return true;
-        }
-
-        rect = default;
-        edge = TaskbarEdge.Bottom;
-        return false;
-    }
-
-    /// <summary>
-    /// 任务栏的完整情况：窗口句柄、此刻真正在屏幕上的位置（开了自动隐藏时会缩成一条）、
-    /// 停靠时的位置（<c>ABM_GETTASKBARPOS</c> 给的，隐藏时也不变）、停靠边。
-    /// </summary>
-    public static bool TryGetTaskbar(out IntPtr hwnd, out RECT live, out RECT docked, out TaskbarEdge edge)
-    {
-        hwnd = FindTaskbar();
-        if (!TryGetTaskbarPos(out docked, out edge))
-        {
-            live = default;
+            placement = default;
             return false;
         }
 
-        // 停靠位置来自 ABM（隐藏了也照样报完整高度），真实位置只能问窗口自己
-        live = hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT r) && r.Width > 0 && r.Height > 0
-            ? r
-            : docked;
+        var data = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>(), hWnd = hwnd };
+        Rectangle docked = SHAppBarMessage(ABM_GETTASKBARPOS, ref data) != IntPtr.Zero
+            ? Rectangle.FromLTRB(data.rc.Left, data.rc.Top, data.rc.Right, data.rc.Bottom)
+            : Rectangle.Empty;
+        placement = TaskbarPlacement.FromWindow(Rectangle.FromLTRB(live.Left, live.Top, live.Right, live.Bottom),
+            Screen.FromHandle(hwnd).Bounds, docked);
         return true;
     }
 }

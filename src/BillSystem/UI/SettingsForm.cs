@@ -46,6 +46,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     private readonly AppConfig _cfg;
     private readonly AppConfig _draft;
     private readonly ElectricityApi _api;
+    private readonly TaskbarWidget? _widget;
 
     /// <summary>按房号取那一间眼下的汇总数字（试邮件里带上）。查不到就是还没数据。</summary>
     private readonly Func<string, Summary?>? _summaryOf;
@@ -99,7 +100,12 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
 
     private readonly UiToggle _tglWidget = new("在任务栏显示剩余电量");
     private readonly UiToggle _tglExtra = new("多显示一列今日 / 日均");
-    private readonly UiSpin _offsetX = new() { Minimum = 0, Maximum = 2000, Step = 2 };
+    private readonly UiSlider _widgetPosition = new()
+    {
+        AccessibleName = "组件位置",
+        AccessibleDescription = "横向任务栏从左到右，竖向任务栏从上到下。Home 和 End 键可直接贴边。",
+    };
+    private readonly UiLabel _widgetPositionValue = new() { TextAlign = ContentAlignment.MiddleRight };
     private readonly UiToggle _tglAutoStart = new("开机自动启动");
 
     private readonly UpdateService _updater = new();
@@ -156,12 +162,14 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     /// <summary>窗口高度：换页时滑过去。</summary>
     private readonly Anim _hA;
 
-    public SettingsForm(AppConfig cfg, ElectricityApi api, Func<string, Summary?>? summaryOf = null)
+    public SettingsForm(AppConfig cfg, ElectricityApi api, Func<string, Summary?>? summaryOf = null,
+        TaskbarWidget? widget = null)
     {
         _cfg = cfg;
         _draft = cfg.Clone();
         _api = api;
         _summaryOf = summaryOf;
+        _widget = widget;
         _alertKey = _draft.CurrentDorm;
 
         Text = "设置";
@@ -184,7 +192,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
                      _threshold, _daysLeft, _mailFrom, _mailCode,
                      _segAlertDorm, _tglNotify, _btnNotifyTest,
                      _tglMail, _btnMailTest, _mailResult, _newMail, _btnAddMail,
-                     _tglWidget, _tglExtra, _offsetX, _tglAutoStart,
+                     _tglWidget, _tglExtra, _widgetPosition, _widgetPositionValue, _tglAutoStart,
                      _btnCheckUpdate, _btnCancelUpdate, _btnOpenRelease, _updateProgress, _updateStatus, _updateNotes,
                  })
             _keep.Add(c);
@@ -240,7 +248,17 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
             if (AlertDorm is { } d) d.MailEnabled = _tglMail.Checked;
             SyncEnabled();
         };
-        _tglWidget.CheckedChanged += _ => SyncEnabled();
+        _tglWidget.CheckedChanged += _ =>
+        {
+            SyncEnabled();
+            PreviewWidgetPosition();
+        };
+        _widgetPosition.Changed += value =>
+        {
+            _draft.WidgetPosition = value;
+            PreviewWidgetPosition();
+            ShowWidgetPosition();
+        };
 
         _segAlertDorm.SelectionChanged += tag =>
         {
@@ -270,6 +288,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     private void ShowPage(Page p)
     {
         StoreAlertSpins();        // 重摆之前先把阈值收进副本，不然刚调的数就没了
+        if (_page == Page.Widget && p != Page.Widget) _widget?.PreviewPosition(null);
 
         // 留着不销毁的那两条提示（上一页填错的话、上一封试信的结果）别跟着带到新页上
         _dormMsg.Text = "";
@@ -709,10 +728,32 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         Section("任务栏组件");
         AddToggle(_tglWidget);
         AddToggle(_tglExtra);
-        Row("左侧偏移", _offsetX, "像素", 110);
+
+        _widgetPosition.Value = _widget?.PositionFor(_draft) ?? _draft.WidgetPosition ?? 0;
+        var label = new UiLabel { Text = "组件位置", ForeColor = Theme.TextSub };
+        label.SetBounds(LabelX, _y, InputX - LabelX - 8, 32);
+        Put(label);
+        _widgetPosition.SetBounds(InputX - 12, _y, RightX - InputX - 58, 32);
+        Put(_widgetPosition);
+        _widgetPositionValue.SetBounds(RightX - 62, _y, 62, 32);
+        Put(_widgetPositionValue);
+        _y += 36;
+        PreviewWidgetPosition();
+        ShowWidgetPosition();
 
         Section("其它");
         AddToggle(_tglAutoStart);
+    }
+
+    private void PreviewWidgetPosition()
+        => _widget?.PreviewPosition(_page == Page.Widget && _tglWidget.Checked ? _draft.WidgetPosition : null);
+
+    private void ShowWidgetPosition()
+    {
+        int travel = _widget?.PlacementTravel ?? 0;
+        _widgetPosition.SmallStep = travel > 0 ? 1d / travel : 0.01;
+        _widgetPositionValue.Text = travel > 0 ? $"{Math.Round(_widgetPosition.Value * travel):0} px"
+            : _widgetPosition.Value.ToString("P0");
     }
 
     // ---------- 数据 ----------
@@ -1140,6 +1181,7 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
     {
         if (disposing)
         {
+            if (_widget is { IsDisposed: false }) _widget.PreviewPosition(null);
             try { _updateCts?.Cancel(); } catch { }
             _updateCts?.Dispose();
             _updater.Dispose();
@@ -1162,13 +1204,13 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         _btnMailTest.Enabled = mail;
 
         bool widget = _tglWidget.Checked;
-        _offsetX.Enabled = widget;
+        _widgetPosition.Enabled = widget;
+        _widgetPositionValue.ForeColor = widget ? Theme.TextSub : Theme.TextDim;
         _tglExtra.Enabled = widget;
     }
 
     private void LoadValues()
     {
-        _offsetX.Value = _draft.WidgetOffsetX;
         _mailFrom.Text = _draft.MailFrom;
         _mailCode.Text = _draft.MailAuthCode;
 
@@ -1189,7 +1231,6 @@ internal sealed class SettingsForm : Form, Theme.IBackdropHost
         _draft.MailAuthCode = (_mailCode.Text ?? "").Trim();
         _draft.ShowWidget = _tglWidget.Checked;
         _draft.WidgetShowExtra = _tglExtra.Checked;
-        _draft.WidgetOffsetX = (int)_offsetX.Value;
 
         bool wantAutoStart = _tglAutoStart.Checked;
         if (wantAutoStart != Startup.IsEnabled() && !Startup.TrySet(wantAutoStart, out string? err))

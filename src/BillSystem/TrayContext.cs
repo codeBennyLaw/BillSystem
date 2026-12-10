@@ -360,7 +360,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         // 试邮件里要带上"这一间眼下剩多少"，所以按房号把汇总现算给设置窗口
         using var dlg = new SettingsForm(_cfg, _api,
-            key => _sessions.FirstOrDefault(s => s.Dorm.Key == key)?.Summarize());
+            key => _sessions.FirstOrDefault(s => s.Dorm.Key == key)?.Summarize(), _widget);
         dlg.TestNotifyRequested += d => Notify("测试通知",
             $"能看到这条，{d.Short} 的低电量提醒就弹得出来。", ToolTipIcon.Info);
 

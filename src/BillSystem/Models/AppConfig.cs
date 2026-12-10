@@ -42,8 +42,12 @@ public sealed class AppConfig
     /// <summary>组件里多显示一列"今日 / 日均"。</summary>
     public bool WidgetShowExtra { get; set; } = true;
 
-    /// <summary>组件距任务栏左边缘的像素偏移。</summary>
+    /// <summary>旧配置的像素偏移，从横向任务栏左端或竖向任务栏顶端算起。</summary>
     public int WidgetOffsetX { get; set; } = 4;
+
+    /// <summary>组件在任务栏可用行程中的比例。旧配置没有此值时沿用像素偏移。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? WidgetPosition { get; set; }
 
     // ---------- 低电量提醒 ----------
 
@@ -196,7 +200,9 @@ public sealed class AppConfig
         foreach (Dorm d in Dorms) d.Normalize();
         CurrentDorm = Current?.Key ?? "";
 
-        WidgetOffsetX = Math.Clamp(WidgetOffsetX, 0, 2000);
+        WidgetOffsetX = Math.Max(0, WidgetOffsetX);
+        if (WidgetPosition is { } position)
+            WidgetPosition = double.IsFinite(position) ? Math.Clamp(position, 0, 1) : null;
 
         MailFrom = (MailFrom ?? "").Trim();
         MailAuthCode = (MailAuthCode ?? "").Trim();
@@ -221,6 +227,7 @@ public sealed class AppConfig
         ShowWidget = o.ShowWidget;
         WidgetShowExtra = o.WidgetShowExtra;
         WidgetOffsetX = o.WidgetOffsetX;
+        WidgetPosition = o.WidgetPosition;
         MailFrom = o.MailFrom;
         MailAuthCode = o.MailAuthCode;
         StartWithWindows = o.StartWithWindows;
